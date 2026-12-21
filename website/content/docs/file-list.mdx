@@ -1,27 +1,30 @@
 ---
 title: File list
-description: Pick a Markdown file from the current repo or directory.
+description: Browse the folders of the current repo or directory, and open a Markdown file.
 ---
 
-The file list lets you filter, browse, and open the Markdown files in the current Git repo or directory. Each row shows a file's path, first heading, and age. A preview beside the list shows the selected file. Scroll it with the mouse wheel, `Ctrl-e` and `Ctrl-y` for a line, or `Ctrl-f` and `Ctrl-b` for a screen.
+The file list lets you browse the folders of the current Git repo or directory, one folder at a time, and open a Markdown file. It shows the sub-folders first, then the Markdown files, each with an icon and its name. A preview beside the list shows the selected file, or what the selected folder holds. Scroll it with the mouse wheel, `Ctrl-e` and `Ctrl-y` for a line, or `Ctrl-f` and `Ctrl-b` for a screen.
 
 You can open it in two ways:
 
 1. Run `mdd` from the terminal without passing a file path
 2. Press `Ctrl-p` in the viewer
 
-Type to filter with a fuzzy match on the path and the heading, then press `Enter` to open a file. Press `Ctrl-t` to hide or show the preview, and `Ctrl-g` to add or remove the hidden and gitignored files.
+Use `Up` and `Down` to move, and `Enter` to open the selected folder or file. In a sub-folder, the `..` row at the top goes back up. Type to filter the folder you're in with a fuzzy match on the names. Press `Ctrl-t` to hide or show the preview, and `Ctrl-g` to add or remove the hidden and gitignored files and folders.
 
 <FileListPreview className="my-6 max-w-xl" />
 
 By design, the file list:
 
 - Only shows files that end in `.md` or `.markdown`, unless you configure [`file_list.extensions`](/docs/config#file-list-extensions)
-- Shows up to 10,000 files, newest first, or best match first while you type a filter
+- Starts in the repo's root folder, or the directory, and never goes above it. `Ctrl-p` opens it in the folder of the file you're reading, with that file selected
+- Shows folders first, then files, each sorted A to Z, also while you type a filter, and up to 10,000 entries in a folder
+- Shows every folder, even one with no Markdown files inside
+- Uses [Nerd Font](https://www.nerdfonts.com) icons. Without a Nerd Font, the icons show as empty boxes
 - Shows a web image in the preview only if mddog already downloaded it when you opened that file. Otherwise the preview shows the image's alt text
-- Skips hidden files and the files listed in `.gitignore`. Press `Ctrl-g` to show or hide them. Even then, it always leaves out:
+- Skips hidden files and folders, and the ones listed in `.gitignore`. Press `Ctrl-g` to show or hide them. Even then, it always leaves out:
   - Files listed in `.ignore`
-  - Hidden or ignored files in `.git`, `node_modules`, `.venv`, `vendor`, `target`, and nested repos
+  - The folders `.git`, `node_modules`, `.venv`, `vendor`, `target`, and nested repos, when they are hidden or ignored
 
 After you open a file from the list, `Backspace` goes back to the file before it, and to the same place.
 

@@ -77,7 +77,7 @@ A query in all lowercase ignores case. A query with any uppercase letter matches
 | `e` | Open the file in `$EDITOR` (`vi` if it's not set), then reload it |
 | `c` | Copy the file's Markdown source |
 | `?` | Show the key list. Press `?` or `Esc` to go back to the page |
-| `Ctrl-p` | Open the file list for the file's repo, or the current directory |
+| `Ctrl-p` | Open the file list in the file's folder, with the file selected |
 | `T` | Open the [theme list](/docs/themes#switch-themes) |
 | `r` | [Reload the config](/docs/reload-and-edit#reload-the-config) and theme files |
 | `Ctrl-z` | Pause mddog and go back to the shell. Run `fg` to come back. Also works in the find prompt and the key list |
@@ -87,15 +87,15 @@ A query in all lowercase ignores case. A query with any uppercase letter matches
 
 | Key | Does |
 |---|---|
-| Type | Filter the list |
+| Type | Filter the folder shown |
 | `Up` `Down`, `Ctrl-p` `Ctrl-n` | Move the selection |
 | `PageUp` `PageDown`, `Home` `End`, wheel outside the preview | Move the selection further |
 | Wheel over the preview | Scroll the preview |
 | `Ctrl-e` `Ctrl-y` | Scroll the preview a line |
 | `Ctrl-f` `Ctrl-b` | Scroll the preview a screen |
-| `Enter`, click a row | Open the file |
+| `Enter`, click a row | Open the file, or list the folder. On `..`, go up a folder |
 | `Ctrl-t` | Hide or show the preview |
-| `Ctrl-g` | Show or hide hidden and gitignored files |
+| `Ctrl-g` | Show or hide hidden and gitignored files and folders |
 | `Backspace`, `Ctrl-u`, `Ctrl-w` | Delete a letter, clear the filter, delete a word |
 | `Esc` | Go back to the file you had open, or quit if `mdd` started with the list |
 | `Ctrl-c` | Quit |
