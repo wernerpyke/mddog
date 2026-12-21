@@ -1936,6 +1936,63 @@ fn bare_mdd_lists_files_and_opens_one() {
 }
 
 #[test]
+fn ctrl_p_opens_in_the_file_s_folder_with_it_selected() {
+    let dir = scratch("listfolder");
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    for f in ["top.md", "sub/a.md", "sub/b.md", "sub/c.md"] {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), "# T\n").unwrap();
+    }
+    let cfg = no_preview(&dir);
+    let Viewer { mut child, mut tty, out } = start(&["sub/c.md"], Some(&dir), 80, &[("XDG_CONFIG_HOME", cfg.to_str().unwrap())], false);
+    let shown = wait_for(&out, 0, b"a=p,");
+    tty.write_all(b"\x10").unwrap();
+    let list = wait_for(&out, shown, UP_ICON);
+    let header = find(&out.lock().unwrap()[shown..], b"/sub").is_some();
+    // Enter opens the selected file: the one that was shown, not the folder's first.
+    tty.write_all(b"\r").unwrap();
+    let again = wait_for(&out, list, b"a=p,");
+    wait_for(&out, again, b" c.md ");
+    let first = find(&out.lock().unwrap()[list..], b" a.md ").is_some();
+    tty.write_all(b"q").unwrap();
+    let quit = exits_within(&mut child, LIMIT);
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(header, "the header names the file's folder");
+    assert!(!first, "the folder's first file opened");
+    assert_eq!(quit, Some(true));
+}
+
+#[test]
+fn a_selected_folder_shows_no_page_preview() {
+    let dir = scratch("listpeek");
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::create_dir_all(dir.join("d")).unwrap();
+    std::fs::write(dir.join("d/inner.md"), "# Inner\n").unwrap();
+    std::fs::write(dir.join("a.md"), "# A\n").unwrap();
+    let trace = dir.join("trace.log");
+    let env = [("MDDOG_TRACE", trace.to_str().unwrap()), ("XDG_CONFIG_HOME", dir.to_str().unwrap())];
+    let Viewer { mut child, mut tty, out } = start_replying(env!("CARGO_BIN_EXE_mdd").as_ref(), &[dir.to_str().unwrap()], None, 80, (18, 38), probe_reply((18, 38)), &env, false);
+    // The folder comes first, so it is selected, and what it holds shows as text.
+    wait_for(&out, 0, b"inner.md");
+    std::thread::sleep(Duration::from_millis(500));
+    let sent = std::fs::read_to_string(&trace).unwrap_or_default().contains("preview sent");
+    tty.write_all(b"\x1b[B").unwrap();
+    wait_count(&trace, "preview sent", 1);
+    // Back on the folder, the label names it, not the file shown before.
+    let before = out.lock().unwrap().len();
+    tty.write_all(b"\x1b[A").unwrap();
+    let back = wait_for(&out, before, b" d/ ");
+    std::thread::sleep(Duration::from_millis(300));
+    let stale = find(&out.lock().unwrap()[back..], b" a.md").is_some();
+    tty.write_all(b"\x03").unwrap();
+    let _ = exits_within(&mut child, LIMIT);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!sent, "a folder sent a page preview");
+    assert!(!stale, "the label named the file shown before");
+}
+
+#[test]
 fn a_pixel_click_in_the_list_follows_a_font_size_change() {
     let dir = scratch("listfont");
     let now = std::time::SystemTime::now();

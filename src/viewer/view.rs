@@ -1162,8 +1162,12 @@ impl Viewer {
                 let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
                 let from = if self.stdin { cwd.clone() } else { self.base() };
                 let tx = self.tx.clone();
+                // The list opens in the shown file's folder, with the file selected.
+                let file = if self.stdin { None } else { std::fs::canonicalize(&self.file).ok() };
                 let p = self.picker.get_or_insert_with(|| Picker::new(picker::scope(&from, &cwd)));
                 p.follow(&from, &cwd);
+                let folder = if self.stdin { p.root.clone() } else { from };
+                p.open_in(&folder, file.as_deref());
                 p.list(tx);
                 self.listing = true;
                 self.report();
