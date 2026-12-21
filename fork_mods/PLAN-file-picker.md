@@ -1,6 +1,8 @@
 # PLAN: folder-by-folder file list
 
-Status: agreed, ready to build. Date: 2026-12-21.
+Status: built and tested on branch `feat/folder-file-list`. Next: step 8 (try it by hand), then step 9 (local install). Last updated: 2026-12-21.
+
+**Starting a new session?** Read "Progress" below first.
 
 ## Goal
 
@@ -204,15 +206,52 @@ python3 reference/keymap-check.py
 
 ## Steps
 
-1. Make a branch: `git switch -c feat/folder-file-list`.
-2. `picker.rs`: data model, `list_dir`, sort and filter, with unit tests. No drawing changes yet.
-3. `picker.rs`: keys (`enter`, `..`), with unit tests.
-4. `picker.rs`: drawing (icons, bar, header count, empty states).
-5. `view.rs`: Ctrl-p start folder and `want`. The preview for files only, plus the text listing for folders.
-6. Fix `tests/help.rs` and add the pty test.
-7. `docs/behavior.md`, `file-list.mdx`, `fork_mods/README.md`.
-8. Run `./check.sh` and `keymap-check.py`. Try it by hand in Ghostty or kitty with a Nerd Font, in light and dark themes, with the preview right and bottom, and in an 80-column window.
-9. Replace the Homebrew `mdd` with a link to the local build. See "Local install" below.
+| # | Step | State |
+|---|---|---|
+| 1 | Make a branch: `git switch -c feat/folder-file-list` | Done |
+| 2 | `picker.rs`: data model, listing one folder, sort and filter, with unit tests | Done (`1ae5e82`) |
+| 3 | `picker.rs`: keys (`enter`, `..`), with unit tests | Done (`1ae5e82`) |
+| 4 | `picker.rs`: drawing (icons, bar, header count, empty states, folder preview) | Done (`1ae5e82`) |
+| 5 | `view.rs`: Ctrl-p opens in the file's folder with the file selected | Done (`5da33b9`) |
+| 6 | Fix `tests/help.rs` and add the pty tests | Done (`1ae5e82`, `5da33b9`) |
+| 7 | `docs/behavior.md`, website docs, `fork_mods/README.md` | Done (`fff0b56`) |
+| 8 | Try it by hand in Ghostty or kitty with a Nerd Font: light and dark themes, preview right and bottom, an 80-column window. Check the icons look right (code points below) | **Next** |
+| 9 | Replace the Homebrew `mdd` with a link to the local build. See "Local install" below | To do. Needs the user's OK: it changes the system `mdd` |
+
+## Progress
+
+Notes for whoever picks this up next.
+
+### Where things are
+
+- Repo: `/Users/wernerpyke/Github/mddog`, branch `feat/folder-file-list`, 4 commits on top of `main` (`959bd8e`):
+  - `1ae5e82` feat(file-list): show one folder at a time, yazi style
+  - `5da33b9` feat(file-list): open Ctrl-p in the shown file's folder
+  - `bb50d96` docs(fork): add CLAUDE.md and the folder file list plan
+  - `fff0b56` docs(file-list): describe the folder-by-folder list
+- Nothing is pushed. Nothing is merged to `main`. Push or merge only when the user asks.
+- `cargo test --locked` passes in full: 525 unit tests and 120 pty tests in `tests/help.rs`, among others. `python3 reference/keymap-check.py` passes (104 rows, 493 test names).
+
+### What was built (differences from the design above)
+
+- `picker.rs` holds almost all of the change. Rows are `Entry { path, name, kind: Kind::{Up, Dir, File}, mtime }`. `read_folder()` lists one folder (depth 1) for both the list thread and the folder preview. `Picker::open_in(folder, file)` sets the folder and the entry to select. `fresh` keeps the first entry after `..` selected until a key moves the selection.
+- `view.rs` changed in only 2 places: `Action::Browse` calls `open_in` (4 lines), and the two `draw()` calls lost their time argument (rows no longer show an age). `preview_keys()` and `draw_label()` needed **no** change: `around()` returns no files while a folder is selected, and the existing code then removes the page preview and its label.
+- `tests/help.rs`: `scratch()` now writes a `.gitignore` with `/mddog/` and `/cfg/`, so the tests' own config folders don't show in the list. Tests that waited for a file's heading now wait for its name, or for the `FILE_ICON` / `UP_ICON` constants.
+- Icons used: folder U+F07B, selected folder U+F07C, Markdown file U+F48A, `..` U+F0AA. Not yet checked by eye in a Nerd Font terminal (step 8).
+- Not done, optional: rounded ends on the selection bar (Nerd Font half-circles U+E0B6, U+E0B4).
+
+### Known issues
+
+- `./check.sh` fails on this Mac whatever the code: clippy from Rust 1.96 reports errors in code this change does not touch (`src/render/doc/dollars.rs:312`, `src/render/math.rs:774`, `src/viewer/view.rs:205`, `tests/watch.rs`). The original code gives the same errors. The project targets Rust 1.95. Treat only new clippy output in changed files as ours.
+- The website's file list drawing (`FileListPreview` in `website/app/components/mddog-previews.tsx`) still shows the old look: paths, titles and ages. Left as is. The fork can't deploy the website anyway (no Cloudflare secrets).
+- The website gate (`cd website && pnpm install && pnpm types:check && pnpm build`) was not run. Only `.mdx` text changed.
+
+### To continue
+
+1. `cd /Users/wernerpyke/Github/mddog && git switch feat/folder-file-list && git status` (expect a clean tree).
+2. Step 8: `cargo build --release --locked`, then run `target/release/mdd` in a Nerd Font terminal from a folder with sub-folders and Markdown files. Fix what looks wrong, with a test for each fix.
+3. Step 9: ask the user first, then follow "Local install" below.
+4. Then ask the user whether to merge the branch into the fork's `main`, and whether to push to `origin`.
 
 ## Local install
 
