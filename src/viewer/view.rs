@@ -480,7 +480,7 @@ fn start(file: PathBuf, stdin: bool, list: Option<PathBuf>) -> i32 {
             // The list shows before the engine starts, so it is up at once.
             p.first_batch(Duration::from_millis(50));
             let mut out = String::new();
-            p.draw(&mut out, tty.size().cols, tty.size().rows, std::time::SystemTime::now(), &shown.theme().palette);
+            p.draw(&mut out, tty.size().cols, tty.size().rows, &shown.theme().palette);
             tty.write(out.as_bytes());
             tty.flush();
             None
@@ -2039,7 +2039,7 @@ impl Viewer {
             Self::unlink_all(&mut out, &mut self.linked);
             let t = Instant::now();
             let from = out.len();
-            p.draw(&mut out, self.size.cols, self.size.rows, std::time::SystemTime::now(), &self.shown.theme().palette);
+            p.draw(&mut out, self.size.cols, self.size.rows, &self.shown.theme().palette);
             let typed = p.typed(self.size.cols);
             self.place_preview(&mut out);
             if let Some(version) = self.probe.kitty() {

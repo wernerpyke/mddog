@@ -55,6 +55,10 @@ impl Drop for Slot {
     }
 }
 
+/// The Nerd Font icons that only the file list draws: a Markdown file, and `..`.
+const FILE_ICON: &[u8] = "\u{f48a}".as_bytes();
+const UP_ICON: &[u8] = "\u{f0aa}".as_bytes();
+
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
@@ -441,6 +445,8 @@ fn scratch(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("mddog-help-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("mddog")).unwrap();
+    // The file list shows folders, and the config folders are not what a test lists.
+    std::fs::write(dir.join(".gitignore"), "/mddog/\n/cfg/\n").unwrap();
     dir
 }
 
@@ -847,12 +853,12 @@ fn a_reload_lists_the_files_the_new_extensions_name() {
     std::fs::write(dir.join("beta.txt"), "# Beta title\n").unwrap();
     let cfg = no_preview(&dir);
     let Viewer { mut child, mut tty, out } = start(&[], Some(&dir), 80, &[("XDG_CONFIG_HOME", cfg.to_str().unwrap())], false);
-    let listed = wait_for(&out, 0, b"Alpha title");
+    let listed = wait_for(&out, 0, b"alpha.md");
     std::thread::sleep(Duration::from_millis(500));
-    let before = !String::from_utf8_lossy(&out.lock().unwrap()).contains("Beta title");
+    let before = !String::from_utf8_lossy(&out.lock().unwrap()).contains("beta.txt");
     std::fs::write(cfg.join("mddog/config.toml"), "[file_list]\nextensions = [\"md\", \"txt\"]\n[file_list.preview]\nshow_by_default = false\n").unwrap();
     signal(child.id() as i32, libc::SIGUSR1);
-    wait_for(&out, listed, b"Beta title");
+    wait_for(&out, listed, b"beta.txt");
     let _ = tty.write_all(b"\x03");
     let _ = exits_within(&mut child, LIMIT);
     let _ = child.kill();
@@ -1143,7 +1149,7 @@ fn a_scheme_change_under_the_file_list_waits_for_a_page() {
     let trace = dir.join("trace.log");
     let env = [("MDDOG_TRACE", trace.to_str().unwrap()), ("XDG_CONFIG_HOME", dir.to_str().unwrap())];
     let Viewer { mut child, mut tty, out } = start(&[], Some(&dir), 80, &env, false);
-    wait_for(&out, 0, b"A title");
+    wait_for(&out, 0, b"a.md");
     let loads = || std::fs::read_to_string(&trace).unwrap_or_default().matches("mark page loaded").count();
     tty.write_all(b"\x1b[?997;2n\x1b]11;rgb:ffff/ffff/ffff\x1b\\").unwrap();
     std::thread::sleep(Duration::from_millis(500));
@@ -1426,7 +1432,7 @@ fn the_resume_report_names_the_file_and_follows_a_switch() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let shown = wait_for(&out, 0, b"a=p,");
     tty.write_all(b"\x10").unwrap();
-    wait_for(&out, shown, b"Beta title");
+    wait_for(&out, shown, FILE_ICON);
     let listed = wait_report(&out, 2);
     tty.write_all(b"bet\r").unwrap();
     let second = wait_report(&out, 3);
@@ -1613,7 +1619,7 @@ fn a_quit_before_any_report_sends_clear() {
     let cfg = no_preview(&dir);
     let env = [("XDG_CONFIG_HOME", cfg.to_str().unwrap()), ("OSC7577_TOKEN", TOKEN)];
     let Viewer { mut child, mut tty, out } = start(&[], Some(&dir), 80, &env, false);
-    wait_for(&out, 0, b"Alpha title");
+    wait_for(&out, 0, b"alpha.md");
     wait_for(&out, 0, b"\x1b[c");
     std::thread::sleep(Duration::from_millis(300));
     tty.write_all(b"\x1b").unwrap();
@@ -1692,7 +1698,7 @@ fn the_file_list_reports_its_folder() {
     let env = [("XDG_CONFIG_HOME", cfg.to_str().unwrap()), ("OSC7577_TOKEN", TOKEN)];
     let Viewer { mut child, mut tty, out } = start(&[], Some(&dir), 80, &env, false);
     let listed = wait_report(&out, 1);
-    wait_for(&out, 0, b"Alpha title");
+    wait_for(&out, 0, b"alpha.md");
     tty.write_all(b"alpha\r").unwrap();
     let opened = wait_report(&out, 2);
     tty.write_all(b"q").unwrap();
@@ -1759,7 +1765,7 @@ fn saving_the_selected_file_redraws_its_preview_without_a_key() {
     let trace = dir.join("trace.log");
     let env = [("MDDOG_TRACE", trace.to_str().unwrap())];
     let Viewer { mut child, mut tty, out } = start(&[], Some(&dir), 80, &env, false);
-    wait_for(&out, 0, b"A title");
+    wait_for(&out, 0, b"a.md");
     wait_count(&trace, "preview sent", 1);
     let sent = std::fs::read_to_string(&trace).unwrap_or_default().matches("preview sent").count();
     std::thread::sleep(Duration::from_millis(1100));
@@ -1779,7 +1785,7 @@ fn deleting_the_selected_file_takes_its_preview_down() {
     let trace = dir.join("trace.log");
     let env = [("MDDOG_TRACE", trace.to_str().unwrap())];
     let Viewer { mut child, mut tty, out } = start(&[], Some(&dir), 80, &env, false);
-    wait_for(&out, 0, b"A title");
+    wait_for(&out, 0, b"a.md");
     wait_count(&trace, "preview sent", 1);
     let before = out.lock().unwrap().len();
     std::fs::remove_file(&file).unwrap();
@@ -1799,7 +1805,7 @@ fn a_list_at_startup_takes_the_real_display_scale() {
     // A 1x display: the engine starts from a 2x guess, which the list must replace before it draws a preview.
     let env = [("MDDOG_TRACE", trace.to_str().unwrap()), ("MDDOG_DISPLAY_SCALE", "1")];
     let Viewer { mut child, mut tty, out } = start(&[], Some(&dir), 80, &env, false);
-    wait_for(&out, 0, b"A title");
+    wait_for(&out, 0, b"a.md");
     wait_trace(&trace, "scale guess was wrong");
     tty.write_all(b"\x03").unwrap();
     let _ = exits_within(&mut child, LIMIT);
@@ -1903,16 +1909,20 @@ fn bare_mdd_lists_files_and_opens_one() {
     std::fs::write(dir.join("sub/beta.md"), "# Beta title\n\ntext\n").unwrap();
     let cfg = no_preview(&dir);
     let Viewer { mut child, mut tty, out } = start(&[], Some(&dir.join("sub")), 80, &[("XDG_CONFIG_HOME", cfg.to_str().unwrap())], false);
-    let list = wait_for(&out, 0, b"Beta title");
+    let list = wait_for(&out, 0, b"alpha.md");
     let probe = wait_for(&out, 0, b"\x1b[c");
-    wait_for(&out, 0, b"Alpha title");
-    tty.write_all(b"bet\r").unwrap();
+    // The list starts at the repo root. Enter on a folder lists it, with `..` first.
+    tty.write_all(b"sub\r").unwrap();
+    wait_for(&out, list, b"beta.md");
+    wait_for(&out, list, UP_ICON);
+    tty.write_all(b"\r").unwrap();
     let shown = wait_for(&out, probe, b"a=p,");
     wait_for(&out, shown, b"beta.md");
+    // Ctrl-p comes back to the file's folder, and `..` goes up to the root.
     tty.write_all(b"\x10").unwrap();
-    let again = wait_for(&out, shown, b"mbet\x1b[0m");
-    tty.write_all(b"\x15").unwrap();
-    wait_for(&out, again, b"Alpha title");
+    let again = wait_for(&out, shown, UP_ICON);
+    tty.write_all(b"\x1b[A\r").unwrap();
+    wait_for(&out, again, b"alpha.md");
     tty.write_all(b"alpha\r").unwrap();
     let alpha = wait_for(&out, again, b" alpha.md ");
     tty.write_all(b"\x7f").unwrap();
@@ -1941,7 +1951,7 @@ fn a_pixel_click_in_the_list_follows_a_font_size_change() {
     let env = [("MDDOG_TRACE", trace.to_str().unwrap()), ("XDG_CONFIG_HOME", cfg.to_str().unwrap())];
     let Viewer { mut child, tty, out } = start_replying(env!("CARGO_BIN_EXE_mdd").as_ref(), &[dir.to_str().unwrap()], None, 80, (18, 38), reply, &env, false);
     wait_for(&out, 0, b"\x1b[c");
-    wait_for(&out, 0, b"Title 5");
+    wait_for(&out, 0, b"f5.md");
     wait_trace(&trace, "size read");
     // A bigger font: the same 80 by 40 cells, 50 pixels tall.
     let before = out.lock().unwrap().len();
@@ -1950,7 +1960,7 @@ fn a_pixel_click_in_the_list_follows_a_font_size_change() {
     // The list can redraw before the debounced resize is taken, and a click then uses the old cell height.
     // Only the trace tells the resize was taken.
     wait_trace(&trace, "mark resize");
-    wait_for(&out, before, b"Title 5");
+    wait_for(&out, before, b"f5.md");
     // Row 6 holds the third file, f2.md.
     let (x, y) = (10 * 24 + 12, 5 * 50 + 25);
     let mut tty = tty;
@@ -1991,7 +2001,7 @@ fn the_wheel_scrolls_the_list_preview_under_the_pointer() {
     let trace = dir.join("trace.log");
     let env = [("MDDOG_TRACE", trace.to_str().unwrap()), ("XDG_CONFIG_HOME", dir.to_str().unwrap())];
     let Viewer { mut child, tty, out } = start_replying(env!("CARGO_BIN_EXE_mdd").as_ref(), &[dir.to_str().unwrap()], None, 80, (18, 38), reply, &env, false);
-    wait_for(&out, 0, b"A title");
+    wait_for(&out, 0, b"a.md");
     wait_count(&trace, "preview sent", 1);
     // 80 by 40 cells: the list takes rows 4 to 20 and the preview rows 22 to 39. Cell (10, 30) is in the preview.
     let mut tty = tty;
@@ -2017,7 +2027,7 @@ fn preview_list(name: &str, a: &str) -> (std::path::PathBuf, std::path::PathBuf,
     let trace = dir.join("trace.log");
     let env = [("MDDOG_TRACE", trace.to_str().unwrap()), ("XDG_CONFIG_HOME", dir.to_str().unwrap())];
     let v = start_replying(env!("CARGO_BIN_EXE_mdd").as_ref(), &[dir.to_str().unwrap()], None, 80, (18, 38), probe_reply((18, 38)), &env, false);
-    wait_for(&v.out, 0, b"A title");
+    wait_for(&v.out, 0, b"a.md");
     wait_count(&trace, "preview sent", 1);
     (dir, trace, v)
 }
@@ -2103,20 +2113,20 @@ fn esc_in_the_startup_list_quits_and_in_a_file_goes_back() {
     let cfg = no_preview(&dir);
     let env = [("XDG_CONFIG_HOME", cfg.to_str().unwrap())];
     let Viewer { mut child, mut tty, out } = start(&[dir.to_str().unwrap()], None, 80, &env, false);
-    wait_for(&out, 0, b"A title");
+    wait_for(&out, 0, FILE_ICON);
     wait_for(&out, 0, b"\x1b[c");
     std::thread::sleep(Duration::from_millis(300));
     tty.write_all(b"\r").unwrap();
     let shown = wait_for(&out, 0, b"a=p,");
     tty.write_all(b"\x10").unwrap();
-    let list = wait_for(&out, shown, b"A title");
+    let list = wait_for(&out, shown, FILE_ICON);
     tty.write_all(b"\x1b").unwrap();
     wait_for(&out, list, b"a=p,");
     let alive = exits_within(&mut child, Duration::from_millis(500)).is_none();
     tty.write_all(b"q").unwrap();
     let first = exits_within(&mut child, LIMIT);
     let Viewer { mut child, mut tty, out } = start(&[dir.to_str().unwrap()], None, 80, &env, false);
-    wait_for(&out, 0, b"A title");
+    wait_for(&out, 0, FILE_ICON);
     wait_for(&out, 0, b"\x1b[c");
     std::thread::sleep(Duration::from_millis(300));
     tty.write_all(b"\x1b").unwrap();
@@ -2751,9 +2761,9 @@ fn configured_extensions_fill_the_file_list() {
     std::fs::write(dir.join("zeta.md"), "# Zeta title\n").unwrap();
     let cfg = extensions_config(&dir);
     let Viewer { mut child, mut tty, out } = start(&[], Some(&dir), 80, &[("XDG_CONFIG_HOME", cfg.to_str().unwrap())], false);
-    wait_for(&out, 0, b"Quarto title");
-    wait_for(&out, 0, b"Zeta title");
-    assert!(find(&out.lock().unwrap(), b"R title").is_none(), "the list showed a .rmd file");
+    wait_for(&out, 0, b"report.qmd");
+    wait_for(&out, 0, b"zeta.md");
+    assert!(find(&out.lock().unwrap(), b"other.rmd").is_none(), "the list showed a .rmd file");
     tty.write_all(b"\x03").unwrap();
     let _ = exits_within(&mut child, LIMIT);
     let _ = std::fs::remove_dir_all(&dir);
@@ -2945,7 +2955,7 @@ fn the_unknown_key_notice_waits_for_the_first_file_from_the_list() {
     std::fs::write(dir.join("alpha.md"), "# Alpha title\n").unwrap();
     std::fs::write(dir.join("mddog/config.toml"), "future_key = 1\n[file_list.preview]\nshow_by_default = false\n").unwrap();
     let Viewer { mut child, mut tty, out } = start(&[], Some(&dir), 80, &[("XDG_CONFIG_HOME", dir.to_str().unwrap())], false);
-    let list = wait_for(&out, 0, b"Alpha title");
+    let list = wait_for(&out, 0, b"alpha.md");
     assert!(!String::from_utf8_lossy(&out.lock().unwrap()).contains("Unknown config key"));
     tty.write_all(b"alpha\r").unwrap();
     let shown = wait_for(&out, list, b"a=p,");

@@ -1,4 +1,3 @@
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,8 +13,8 @@ use crate::config::{ListPreview, Position};
 use crate::term::{self, Click, Key};
 use crate::theme::{Palette, bg, fg};
 
+/// The most entries one folder lists.
 pub const CAP: usize = 10_000;
-const HEAD_BYTES: u64 = 4096;
 const BATCH: Duration = Duration::from_millis(30);
 const HEADER_ROWS: usize = 3;
 /// A smaller preview is hidden.
@@ -25,6 +24,13 @@ const MIN_PREVIEW_ROWS: u16 = 8;
 const MIN_LIST_COLS: u16 = 40;
 const MIN_LIST_ROWS: u16 = 10;
 const SKIPPED: [&str; 5] = [".git", "node_modules", ".venv", "vendor", "target"];
+
+/// Nerd Font icons, from the private use area: `nf-fa-folder`, `nf-fa-folder_open` (the selected folder),
+/// `nf-oct-markdown`, and `nf-fa-arrow_circle_up` (the way up).
+const ICON_DIR: char = '\u{f07b}';
+const ICON_DIR_OPEN: char = '\u{f07c}';
+const ICON_FILE: char = '\u{f48a}';
+const ICON_UP: char = '\u{f0aa}';
 
 /// A block of cells, from 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,12 +107,36 @@ pub fn split(pv: &ListPreview, hidden: bool, cols: u16, rows: u16) -> Split {
     picked.unwrap_or(whole)
 }
 
-pub struct Item {
+/// What a row is. The list shows them in this order: the way up, then folders, then files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Up,
+    Dir,
+    File,
+}
+
+pub struct Entry {
     pub path: PathBuf,
-    /// The path relative to the root, without control characters.
-    pub rel: String,
-    pub title: String,
+    /// The name in its folder, without control characters. `..` for the way up.
+    pub name: String,
+    pub kind: Kind,
     pub mtime: SystemTime,
+}
+
+impl Entry {
+    fn icon(&self, selected: bool) -> char {
+        match self.kind {
+            Kind::Up => ICON_UP,
+            Kind::Dir if selected => ICON_DIR_OPEN,
+            Kind::Dir => ICON_DIR,
+            Kind::File => ICON_FILE,
+        }
+    }
+}
+
+/// The list's order: by kind, then by name with case ignored, then by name.
+fn order(e: &Entry) -> (Kind, String, String) {
+    (e.kind, e.name.to_lowercase(), e.name.clone())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -134,17 +164,27 @@ struct Scroll {
     ahead: u32,
 }
 
+/// What a selected folder holds, drawn as text where a file's preview goes. `all` is Ctrl-g's when it was read.
+struct Peek {
+    path: PathBuf,
+    all: bool,
+    entries: Vec<Entry>,
+}
+
 pub struct Picker {
+    /// The top folder: the list never goes above it.
     pub root: PathBuf,
+    /// The folder shown: `root`, or a folder under it.
+    pub dir: PathBuf,
     /// A one-off message shown in the header, such as a file that failed to open.
     pub note: Option<String>,
-    items: Vec<Item>,
+    entries: Vec<Entry>,
     rows: Vec<Row>,
     query: String,
     sel: usize,
     top: usize,
     done: bool,
-    rx: Option<Receiver<(Vec<Item>, bool)>>,
+    rx: Option<Receiver<(Vec<Entry>, bool)>>,
     stop: Arc<AtomicBool>,
     matcher: Matcher,
     /// A press landed in the list, so the next release is a click. A release alone ends a drag begun on the page.
@@ -154,6 +194,11 @@ pub struct Picker {
     scroll: Option<Scroll>,
     all: bool,
     wake: Option<Sender<Event>>,
+    /// The entry to select once it is listed: the open file after Ctrl-p, or the folder left by `..`.
+    want: Option<PathBuf>,
+    /// The selection stays on the first entry as batches arrive, until a key moves it.
+    fresh: bool,
+    peek: Option<Peek>,
 }
 
 /// The folder the list starts from: the git repo that holds `start`, else `cwd`.
@@ -173,121 +218,97 @@ pub fn readmes(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The text of the first ATX heading, outside front matter and code fences.
-pub fn title(text: &str) -> String {
-    let mut lines = text.lines().peekable();
-    if lines.peek().is_some_and(|l| l.trim_end() == "---") {
-        lines.next();
-        for l in lines.by_ref() {
-            if matches!(l.trim_end(), "---" | "...") {
-                break;
-            }
-        }
-    }
-    let run = |t: &str, c: u8| t.bytes().take_while(|&b| b == c).count();
-    let mut fence: Option<(u8, usize)> = None;
-    for l in lines {
-        let t = l.trim_start();
-        if let Some((c, n)) = fence {
-            if run(t, c) >= n && t.trim_start_matches(c as char).trim().is_empty() {
-                fence = None;
-            }
-            continue;
-        }
-        if let Some(c) = b"`~".iter().copied().find(|&c| run(t, c) >= 3) {
-            fence = Some((c, run(t, c)));
-            continue;
-        }
-        if l.len() - t.len() > 3 {
-            continue;
-        }
-        let hashes = t.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) && t[hashes..].starts_with([' ', '\t']) {
-            let h = t[hashes..].trim();
-            // A closing run of # counts only after a space: `# C#` keeps its #.
-            let bare = h.trim_end_matches('#');
-            return clean(if bare.is_empty() || bare.ends_with([' ', '\t']) { bare.trim_end() } else { h });
-        }
-    }
-    String::new()
-}
-
 fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect()
 }
 
-fn read_item(root: &Path, path: PathBuf) -> Option<Item> {
+/// A folder, or a file `listed` takes. Links count as what they point to.
+fn entry(path: PathBuf) -> Option<Entry> {
     let meta = std::fs::metadata(&path).ok()?;
-    let mut head = Vec::new();
-    std::fs::File::open(&path).ok()?.take(HEAD_BYTES).read_to_end(&mut head).ok()?;
-    let rel = clean(&path.strip_prefix(root).unwrap_or(&path).to_string_lossy());
-    Some(Item { title: title(&String::from_utf8_lossy(&head)), rel, mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), path })
+    let kind = if meta.is_dir() {
+        Kind::Dir
+    } else if meta.is_file() && listed(&path) {
+        Kind::File
+    } else {
+        return None;
+    };
+    let name = clean(&path.file_name()?.to_string_lossy());
+    Some(Entry { name, kind, mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), path })
 }
 
-/// Lists the Markdown files under `root` on a thread, skipping hidden and gitignored ones unless `all`, and
-/// sends them in batches. Each batch also wakes the event loop. It stops once `stop` is set.
-fn walk(root: PathBuf, all: bool, tx: Sender<(Vec<Item>, bool)>, wake: Sender<Event>, stop: Arc<AtomicBool>) {
+/// Calls `found` with each folder and listed file directly in `dir`, skipping hidden and gitignored ones unless
+/// `all`. Even with `all`, it never gives the folders in `SKIPPED` or a folder with its own `.git`, unless the
+/// usual rules already list them. It stops when `found` returns false.
+fn read_folder(dir: &Path, all: bool, mut found: impl FnMut(Entry) -> bool) {
+    let mut seen = std::collections::HashSet::new();
+    let mut passes = vec![ignore::WalkBuilder::new(dir).require_git(false).max_depth(Some(1)).build()];
+    if all {
+        let extra = ignore::WalkBuilder::new(dir)
+            .standard_filters(false)
+            .ignore(true)
+            .parents(true)
+            .max_depth(Some(1))
+            .filter_entry(|e| {
+                let dir = e.file_type().is_some_and(|t| t.is_dir());
+                !dir || e.depth() == 0 || !(SKIPPED.iter().any(|s| e.file_name() == *s) || e.path().join(".git").exists())
+            })
+            .build();
+        passes.push(extra);
+    }
+    for (pass, walker) in passes.into_iter().enumerate() {
+        for e in walker.flatten() {
+            if e.depth() == 0 {
+                continue;
+            }
+            let new = match (all, pass) {
+                (false, _) => true,
+                (true, 0) => seen.insert(e.path().to_path_buf()),
+                _ => !seen.contains(e.path()),
+            };
+            if !new {
+                continue;
+            }
+            let Some(it) = entry(e.into_path()) else { continue };
+            if !found(it) {
+                return;
+            }
+        }
+    }
+}
+
+/// Lists `dir` on a thread and sends the entries in batches. Each batch also wakes the event loop. It stops once
+/// `stop` is set.
+fn walk(dir: PathBuf, all: bool, tx: Sender<(Vec<Entry>, bool)>, wake: Sender<Event>, stop: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let mut batch = Vec::new();
         let mut sent = Instant::now();
         let mut count = 0;
-        let mut seen = std::collections::HashSet::new();
-        let mut passes = vec![ignore::WalkBuilder::new(&root).require_git(false).build()];
-        if all {
-            let extra = ignore::WalkBuilder::new(&root)
-                .standard_filters(false)
-                .ignore(true)
-                .parents(true)
-                .filter_entry(|e| {
-                    let dir = e.file_type().is_some_and(|t| t.is_dir());
-                    !dir || e.depth() == 0 || !(SKIPPED.iter().any(|s| e.file_name() == *s) || e.path().join(".git").exists())
-                })
-                .build();
-            passes.push(extra);
-        }
-        'walk: for (pass, walker) in passes.into_iter().enumerate() {
-            for e in walker.flatten() {
-                if count >= CAP || stop.load(Ordering::Relaxed) {
-                    break 'walk;
-                }
-                if !e.file_type().is_some_and(|t| t.is_file()) || !listed(e.path()) {
-                    continue;
-                }
-                let new = match (all, pass) {
-                    (false, _) => true,
-                    (true, 0) => seen.insert(e.path().to_path_buf()),
-                    _ => !seen.contains(e.path()),
-                };
-                if !new {
-                    continue;
-                }
-                let Some(item) = read_item(&root, e.into_path()) else { continue };
-                batch.push(item);
-                count += 1;
-                if sent.elapsed() >= BATCH {
-                    if tx.send((std::mem::take(&mut batch), false)).is_err() || wake.send(Event::Listed).is_err() {
-                        return;
-                    }
-                    sent = Instant::now();
-                }
+        let mut gone = false;
+        read_folder(&dir, all, |e| {
+            if count >= CAP || stop.load(Ordering::Relaxed) {
+                return false;
             }
+            batch.push(e);
+            count += 1;
+            if sent.elapsed() >= BATCH {
+                if tx.send((std::mem::take(&mut batch), false)).is_err() || wake.send(Event::Listed).is_err() {
+                    gone = true;
+                    return false;
+                }
+                sent = Instant::now();
+            }
+            true
+        });
+        if gone {
+            return;
         }
         let _ = tx.send((batch, true));
         let _ = wake.send(Event::Listed);
     });
 }
 
-fn age(d: Duration) -> String {
-    let s = d.as_secs();
-    match s {
-        0..60 => "now".into(),
-        60..3600 => format!("{}m", s / 60),
-        3600..86_400 => format!("{}h", s / 3600),
-        86_400..1_209_600 => format!("{}d", s / 86_400),
-        1_209_600..5_184_000 => format!("{}w", s / 604_800),
-        5_184_000..31_536_000 => format!("{}mo", s / 2_592_000),
-        _ => format!("{}y", s / 31_536_000),
-    }
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// `text` cut to `max` cells, with the chars at `hits` (sorted char indices) in `hit`, the rest in `base`.
@@ -316,18 +337,6 @@ fn styled(text: &str, hits: &[u32], max: usize, base: &str, hit: &str) -> (Strin
         w += 1;
     }
     (out, w)
-}
-
-/// `styled`, but cut at the start, so a long path keeps its file name.
-fn styled_tail(text: &str, hits: &[u32], max: usize, base: &str, hit: &str) -> (String, usize) {
-    if term::width(text) <= max || max < 2 {
-        return styled(text, hits, max, base, hit);
-    }
-    let rest = ending(text, max - 1);
-    let k = text[..text.len() - rest.len()].chars().count();
-    let shifted: Vec<u32> = hits.iter().filter_map(|&h| h.checked_sub(k as u32)).collect();
-    let (s, sw) = styled(rest, &shifted, max - 1, base, hit);
-    (format!("{base}…{s}"), sw + 1)
 }
 
 /// What the preview shows, for its label. Names are paths in the list.
@@ -406,9 +415,10 @@ fn home_short(p: &Path) -> String {
 impl Picker {
     pub fn new(root: PathBuf) -> Picker {
         Picker {
+            dir: root.clone(),
             root,
             note: None,
-            items: Vec::new(),
+            entries: Vec::new(),
             rows: Vec::new(),
             query: String::new(),
             sel: 0,
@@ -416,13 +426,16 @@ impl Picker {
             done: false,
             rx: None,
             stop: Arc::default(),
-            matcher: Matcher::new(Config::DEFAULT.match_paths()),
+            matcher: Matcher::new(Config::DEFAULT),
             pressed: false,
             pv: crate::config::get().file_list.preview,
             hidden: !crate::config::get().file_list.preview.show_by_default,
             scroll: None,
             all: false,
             wake: None,
+            want: None,
+            fresh: true,
+            peek: None,
         }
     }
 
@@ -437,14 +450,19 @@ impl Picker {
         split(&self.pv, self.hidden, cols, rows)
     }
 
-    /// The selected file first, then its neighbors.
+    /// The selected file first, then the files beside it. Empty when a folder or `..` is selected: only files
+    /// preview as pages.
     pub fn around(&self) -> Vec<(&Path, SystemTime)> {
-        let at = |i: usize| self.rows.get(i).map(|r| (self.items[r.item].path.as_path(), self.items[r.item].mtime));
-        [Some(self.sel), self.sel.checked_add(1), self.sel.checked_sub(1)].into_iter().flatten().filter_map(at).collect()
+        let file = |i: usize| self.rows.get(i).map(|r| &self.entries[r.item]).filter(|e| e.kind == Kind::File).map(|e| (e.path.as_path(), e.mtime));
+        let Some(first) = file(self.sel) else { return Vec::new() };
+        let mut out = vec![first];
+        out.extend(self.sel.checked_add(1).and_then(file));
+        out.extend(self.sel.checked_sub(1).and_then(file));
+        out
     }
 
     /// Moves the list to the folder `start` belongs in, unless `start` is already under the root.
-    /// A new root clears the filter. Returns whether the root changed.
+    /// A new root clears the filter and shows the root. Returns whether the root changed.
     pub fn follow(&mut self, start: &Path, cwd: &Path) -> bool {
         if start.starts_with(&self.root) {
             return false;
@@ -453,9 +471,21 @@ impl Picker {
         if root == self.root {
             return false;
         }
+        self.dir = root.clone();
         self.root = root;
         self.query.clear();
         true
+    }
+
+    /// Shows `folder`, or the root when `folder` is outside it, and selects `file` once it is listed. Another
+    /// folder clears the filter. Takes effect on the next `list`.
+    pub fn open_in(&mut self, folder: &Path, file: Option<&Path>) {
+        let to = if folder.starts_with(&self.root) { folder } else { self.root.as_path() };
+        if to != self.dir {
+            self.dir = to.to_path_buf();
+            self.query.clear();
+        }
+        self.want = file.map(Path::to_path_buf);
     }
 
     /// Stops the walk, if one is running. The next `list` starts over.
@@ -463,26 +493,34 @@ impl Picker {
         self.stop.store(true, Ordering::Relaxed);
     }
 
-    /// Starts listing the files again, keeping the filter.
+    /// Starts listing the folder again, keeping the filter. Below the root, `..` comes first.
     pub fn list(&mut self, wake: Sender<Event>) {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
-        self.items.clear();
+        self.entries.clear();
         self.rows.clear();
         (self.sel, self.top) = (0, 0);
         self.scroll = None;
+        self.peek = None;
         self.done = false;
+        self.fresh = true;
         self.pressed = false;
         self.stop.store(true, Ordering::Relaxed);
         self.stop = Arc::default();
         self.wake = Some(wake.clone());
-        walk(self.root.clone(), self.all, tx, wake, self.stop.clone());
+        if self.dir != self.root
+            && let Some(up) = self.dir.parent()
+        {
+            self.entries.push(Entry { path: up.to_path_buf(), name: "..".into(), kind: Kind::Up, mtime: SystemTime::UNIX_EPOCH });
+        }
+        self.resort();
+        walk(self.dir.clone(), self.all, tx, wake, self.stop.clone());
     }
 
     /// Waits up to `limit` for the walker's first batch, so a small folder shows whole at once.
     pub fn first_batch(&mut self, limit: Duration) {
-        if let Some(Ok((items, done))) = self.rx.as_ref().map(|rx| rx.recv_timeout(limit)) {
-            self.items.extend(items);
+        if let Some(Ok((entries, done))) = self.rx.as_ref().map(|rx| rx.recv_timeout(limit)) {
+            self.entries.extend(entries);
             self.done |= done;
         }
         self.receive();
@@ -493,8 +531,8 @@ impl Picker {
     pub fn receive(&mut self) -> bool {
         let Some(rx) = &self.rx else { return false };
         let mut got = false;
-        while let Ok((items, done)) = rx.try_recv() {
-            self.items.extend(items);
+        while let Ok((entries, done)) = rx.try_recv() {
+            self.entries.extend(entries);
             self.done |= done;
             got = true;
         }
@@ -504,48 +542,70 @@ impl Picker {
         got
     }
 
-    /// Sorts the items, newest first, and filters them again, keeping the selected file selected.
+    /// Sorts the entries and filters them again. Selects the entry asked for once it is listed, else the first
+    /// entry until a key moves the selection, else the same entry as before.
     fn resort(&mut self) {
         let keep = self.selected().map(Path::to_path_buf);
-        self.items.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.rel.cmp(&b.rel)));
+        self.entries.sort_by_cached_key(order);
         self.filter();
-        if let Some(i) = keep.and_then(|k| self.rows.iter().position(|r| self.items[r.item].path == k)) {
+        let at = |p: &Path| self.rows.iter().position(|r| self.entries[r.item].path == p);
+        let (wanted, kept) = (self.want.as_deref().and_then(at), keep.as_deref().and_then(at));
+        if let Some(i) = wanted {
             self.sel = i;
+            self.want = None;
+            self.fresh = false;
+        } else if self.fresh {
+            self.sel = self.first();
+        } else if let Some(i) = kept {
+            self.sel = i;
+        }
+        if self.done {
+            self.want = None;
         }
     }
 
+    /// The first row after `..`, or 0.
+    fn first(&self) -> usize {
+        self.rows.iter().position(|r| self.entries[r.item].kind != Kind::Up).unwrap_or(0)
+    }
+
+    /// Keeps the entries whose name matches the filter, in the list's order. `..` always stays.
     fn filter(&mut self) {
         let pattern = Pattern::parse(&self.query, CaseMatching::Smart, Normalization::Smart);
-        let (mut buf, mut hay) = (Vec::new(), String::new());
-        let mut scored: Vec<(u32, Row)> = Vec::new();
-        for (i, it) in self.items.iter().enumerate() {
-            if self.query.is_empty() {
-                scored.push((0, Row { item: i, hits: vec![] }));
+        let mut buf = Vec::new();
+        let mut rows = Vec::new();
+        for (i, e) in self.entries.iter().enumerate() {
+            if self.query.is_empty() || e.kind == Kind::Up {
+                rows.push(Row { item: i, hits: vec![] });
                 continue;
             }
-            hay.clear();
-            hay.push_str(&it.rel);
-            hay.push(' ');
-            hay.push_str(&it.title);
             // Utf32Str::new counts graphemes, or bytes, in a name with combining marks (common in
             // macOS file names), but the hits are drawn per char, so it gets the chars.
             buf.clear();
-            buf.extend(hay.chars());
-            let text = if hay.is_ascii() { Utf32Str::Ascii(hay.as_bytes()) } else { Utf32Str::Unicode(&buf) };
+            buf.extend(e.name.chars());
+            let text = if e.name.is_ascii() { Utf32Str::Ascii(e.name.as_bytes()) } else { Utf32Str::Unicode(&buf) };
             let mut hits = Vec::new();
-            if let Some(score) = pattern.indices(text, &mut self.matcher, &mut hits) {
+            if pattern.indices(text, &mut self.matcher, &mut hits).is_some() {
                 hits.sort_unstable();
                 hits.dedup();
-                scored.push((score, Row { item: i, hits }));
+                rows.push(Row { item: i, hits });
             }
         }
-        scored.sort_by_key(|a| std::cmp::Reverse(a.0));
-        self.rows = scored.into_iter().map(|(_, r)| r).collect();
+        self.rows = rows;
         self.sel = self.sel.min(self.rows.len().saturating_sub(1));
     }
 
+    fn chosen(&self) -> Option<&Entry> {
+        self.rows.get(self.sel).map(|r| &self.entries[r.item])
+    }
+
     pub fn selected(&self) -> Option<&Path> {
-        self.rows.get(self.sel).map(|r| self.items[r.item].path.as_path())
+        self.chosen().map(|e| e.path.as_path())
+    }
+
+    /// The selected folder, when a folder or `..` is selected.
+    pub fn selected_folder(&self) -> Option<&Path> {
+        self.chosen().filter(|e| e.kind != Kind::File).map(|e| e.path.as_path())
     }
 
     fn scroll(&self) -> Option<&Scroll> {
@@ -589,6 +649,8 @@ impl Picker {
     }
 
     fn move_by(&mut self, d: isize) -> Pick {
+        self.fresh = false;
+        self.want = None;
         let last = self.rows.len().saturating_sub(1);
         let to = self.sel.saturating_add_signed(d).min(last);
         if to == self.sel {
@@ -604,9 +666,31 @@ impl Picker {
         if self.query == before {
             return Pick::Nothing;
         }
-        self.sel = 0;
         self.top = 0;
         self.filter();
+        self.sel = self.first();
+        Pick::Redraw
+    }
+
+    /// Opens the selected file, or lists the selected folder. `..` selects the folder it leaves.
+    fn choose(&mut self) -> Pick {
+        let Some((path, kind)) = self.chosen().map(|e| (e.path.clone(), e.kind)) else { return Pick::Nothing };
+        match kind {
+            Kind::File => Pick::Open(path),
+            Kind::Dir => self.enter(path, None),
+            Kind::Up => {
+                let left = self.dir.clone();
+                self.enter(path, Some(left))
+            }
+        }
+    }
+
+    fn enter(&mut self, dir: PathBuf, select: Option<PathBuf>) -> Pick {
+        self.dir = dir;
+        self.query.clear();
+        self.want = select;
+        let wake = self.wake.clone().unwrap_or_else(|| mpsc::channel().0);
+        self.list(wake);
         Pick::Redraw
     }
 
@@ -633,7 +717,7 @@ impl Picker {
             };
         }
         match key {
-            Key::Enter => self.selected().map_or(Pick::Nothing, |p| Pick::Open(p.to_path_buf())),
+            Key::Enter => self.choose(),
             Key::Esc => Pick::Close,
             Key::Ctrl('c') => Pick::Quit,
             Key::Ctrl('z') => Pick::Suspend,
@@ -644,6 +728,7 @@ impl Picker {
             Key::Ctrl('g') => {
                 self.all = !self.all;
                 if let Some(wake) = self.wake.clone() {
+                    self.want = self.selected().map(Path::to_path_buf);
                     self.list(wake);
                 }
                 Pick::Redraw
@@ -671,8 +756,8 @@ impl Picker {
             Key::Mouse(Click::Release, _, _) if !std::mem::take(&mut self.pressed) => Pick::Nothing,
             Key::Mouse(Click::Release, col, row) => match split.row_at(col, row).map(|r| r + self.top).filter(|&i| i < self.rows.len()) {
                 Some(i) => {
-                    self.sel = i;
-                    Pick::Open(self.items[self.rows[i].item].path.clone())
+                    (self.sel, self.fresh, self.want) = (i, false, None);
+                    self.choose()
                 }
                 None => Pick::Nothing,
             },
@@ -685,7 +770,7 @@ impl Picker {
     }
 
     /// Draws the list over the whole screen, then puts the cursor at the end of the filter.
-    pub fn draw(&mut self, out: &mut String, cols: u16, rows: u16, now: SystemTime, pal: &Palette) {
+    pub fn draw(&mut self, out: &mut String, cols: u16, rows: u16, pal: &Palette) {
         let split = self.split(cols, rows);
         let cols = usize::from(cols);
         let shown = split.list_rows;
@@ -695,7 +780,7 @@ impl Picker {
         } else if self.sel >= self.top + shown {
             self.top = self.sel + 1 - shown;
         }
-        let (dim, text, bright) = (fg(pal.fg_muted), fg(pal.fg), format!("\x1b[1m{}", fg(pal.fg_bright)));
+        let (dim, text, folder, bright) = (fg(pal.fg_muted), fg(pal.fg), fg(pal.link), format!("\x1b[1m{}", fg(pal.fg_bright)));
         let reset = pal.reset();
         // Not ESC[2J: Rex deletes unplaced images on a full clear, and the kept previews are unplaced.
         out.push_str(&reset);
@@ -703,53 +788,45 @@ impl Picker {
             out.push_str(&format!("\x1b[{r};1H\x1b[2K"));
         }
         let with = if self.all { " with ignored" } else { "" };
+        let total = self.entries.iter().filter(|e| e.kind != Kind::Up).count();
+        let dirs = self.entries.iter().filter(|e| e.kind == Kind::Dir).count();
+        let ups = self.rows.iter().filter(|r| self.entries[r.item].kind == Kind::Up).count();
         let count = if let Some(n) = &self.note {
             term::printable(n)
         } else if !self.done {
-            format!("{} files{with}, listing…", self.items.len())
-        } else if self.items.len() >= CAP {
-            format!("first {CAP} files{with}")
+            format!("{}{with}, listing…", counted(total, "entry", "entries"))
+        } else if total >= CAP {
+            format!("first {CAP} entries{with}")
         } else if self.query.is_empty() {
-            format!("{} files{with}", self.items.len())
+            format!("{}, {}{with}", counted(dirs, "folder", "folders"), counted(total - dirs, "file", "files"))
         } else {
-            format!("{} of {} files{with}", self.rows.len(), self.items.len())
+            format!("{} of {}{with}", self.rows.len() - ups, counted(total, "entry", "entries"))
         };
-        let (where_, ww) = tail(&term::printable(&home_short(&self.root)), cols.saturating_sub(term::width(&count) + 4));
+        let (where_, ww) = tail(&term::printable(&home_short(&self.dir)), cols.saturating_sub(term::width(&count) + 4));
         let pad = cols.saturating_sub(ww + term::width(&count) + 2);
         out.push_str(&format!("\x1b[1;1H {bright}{where_}{reset}{}{dim}{count}{reset}", " ".repeat(pad)));
         let (q, qw) = term::fit(&term::printable(&self.query), cols.saturating_sub(4));
         out.push_str(&format!("\x1b[2;1H {bright}>{reset} {text}{q}{reset}"));
         out.push_str(&format!("\x1b[3;1H {}{}{reset}", fg(pal.border), "─".repeat(cols.saturating_sub(2))));
-        if self.done && self.rows.is_empty() {
-            let msg = if self.items.is_empty() { "No Markdown files here" } else { "No files match" };
-            out.push_str(&format!("\x1b[{};{}H{dim}{msg}{reset}", split.list_row + 1, split.list_col + 3));
+        if self.done && self.rows.len() == ups {
+            let msg = if total == 0 { "No folders or Markdown files here" } else { "No entries match" };
+            out.push_str(&format!("\x1b[{};{}H{dim}{msg}{reset}", usize::from(split.list_row) + 1 + ups, split.list_col + 3));
         }
         self.top = self.top.min(self.rows.len());
         let visible = &self.rows[self.top..self.rows.len().min(self.top + shown)];
-        let path_w = visible.iter().map(|r| term::width(&self.items[r.item].rel)).max().unwrap_or(0).min(list_w * 3 / 5);
         for (n, r) in visible.iter().enumerate() {
-            let it = &self.items[r.item];
+            let e = &self.entries[r.item];
             let active = self.top + n == self.sel;
             let bg = if active { bg(pal.selection_bg) } else { String::new() };
-            let marker = if active { "▌" } else { " " };
-            let ago = age(now.duration_since(it.mtime).unwrap_or_default());
-            let seam = it.rel.chars().count() as u32 + 1;
-            let (path_hits, title_hits): (Vec<u32>, Vec<u32>) = r.hits.iter().partition(|&&h| h < seam);
-            let title_hits: Vec<u32> = title_hits.iter().map(|h| h - seam).collect();
-            let base = format!("{bg}{text}");
-            let hit = format!("{bg}{bright}");
-            let (p, pw) = styled_tail(&it.rel, &path_hits, path_w.min(list_w.saturating_sub(4)), &format!("{reset}{base}"), &hit);
-            let mut line = format!("{bg}{bright}{marker}{p}{}", " ".repeat(path_w.saturating_sub(pw)));
-            let mut w = 2 + path_w;
-            let title_room = list_w.saturating_sub(w + 2 + ago.len() + 2);
-            if title_room >= 8 && !it.title.is_empty() {
-                let (t, tw) = styled(&it.title, &title_hits, title_room, &format!("{reset}{bg}{dim}"), &hit);
-                line.push_str(&format!("{bg}  {t}"));
-                w += 2 + tw;
-            }
-            let gap = list_w.saturating_sub(w + ago.len() + 1);
-            line.push_str(&format!("{reset}{bg}{}{dim}{ago} {reset}", " ".repeat(gap)));
-            out.push_str(&format!("\x1b[{};{}H {line}", usize::from(split.list_row) + 1 + n, split.list_col + 1));
+            let color = if e.kind == Kind::File { &text } else { &folder };
+            let base = format!("{reset}{bg}{color}");
+            let (name, nw) = styled(&e.name, &r.hits, list_w.saturating_sub(4), &base, &format!("{bg}{bright}"));
+            // The selection's background runs the list's whole width.
+            let pad = " ".repeat(list_w.saturating_sub(3 + nw));
+            out.push_str(&format!("\x1b[{};{}H{base} {} {name}{base}{pad}{reset}", usize::from(split.list_row) + 1 + n, split.list_col + 1, e.icon(active)));
+        }
+        if let Some(a) = split.preview {
+            self.draw_peek(out, a, pal);
         }
         if let (Some(a), Some((vertical, at))) = (split.preview, split.border()) {
             let line = fg(pal.border);
@@ -782,6 +859,43 @@ impl Picker {
         out.push_str(&format!("\x1b[{rows};1H{} {bottom}{}{reset}", bg(pal.bar_bg), " ".repeat(cols.saturating_sub(bw))));
         out.push_str(&format!("\x1b[2;{}H\x1b[?25h", 4 + qw));
     }
+
+    /// With a folder or `..` selected, lists what it holds in the preview's area, with its name above.
+    fn draw_peek(&mut self, out: &mut String, a: Area, pal: &Palette) {
+        let Some(path) = self.selected_folder().map(Path::to_path_buf) else { return };
+        if self.peek.as_ref().is_none_or(|p| p.path != path || p.all != self.all) {
+            let mut entries = Vec::new();
+            read_folder(&path, self.all, |e| {
+                entries.push(e);
+                entries.len() < CAP
+            });
+            entries.sort_by_cached_key(order);
+            self.peek = Some(Peek { path: path.clone(), all: self.all, entries });
+        }
+        let Some(peek) = &self.peek else { return };
+        let (dim, reset) = (fg(pal.fg_muted), pal.reset());
+        let room = usize::from(a.cols).saturating_sub(4);
+        let fits = usize::from(a.rows);
+        let more = peek.entries.len() > fits;
+        let take = if more { fits.saturating_sub(1) } else { peek.entries.len() };
+        for (r, e) in (a.row + 1..).zip(&peek.entries[..take]) {
+            let color = fg(if e.kind == Kind::File { pal.fg } else { pal.link });
+            let (name, _) = styled(&e.name, &[], room, &color, &color);
+            out.push_str(&format!("\x1b[{r};{}H{color}{} {name}{reset}", a.col + 2, e.icon(false)));
+        }
+        if more {
+            out.push_str(&format!("\x1b[{};{}H{dim}… {} more{reset}", a.row + a.rows, a.col + 2, peek.entries.len() - take));
+        }
+        if peek.entries.is_empty() {
+            out.push_str(&format!("\x1b[{};{}H{dim}No folders or Markdown files{reset}", a.row + 1, a.col + 2));
+        }
+        let rel = path.strip_prefix(&self.root).unwrap_or(&path);
+        let name = if rel.as_os_str().is_empty() { path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy()) } else { rel.to_string_lossy() };
+        let text = label(Shows::File(&format!("{}/", term::printable(&name))), usize::from(a.cols).saturating_sub(4));
+        if !text.is_empty() && a.row > 0 {
+            out.push_str(&format!("\x1b[{};{}H{dim}{text}{reset}", a.row, a.col + 3));
+        }
+    }
 }
 
 fn scroll_hint(keys: &Keymap) -> Option<String> {
@@ -802,12 +916,10 @@ mod tests {
     use crate::config::{NarrowPosition, Size};
 
     #[test]
-    fn a_title_counts_whole_emoji() {
+    fn a_name_counts_whole_emoji() {
         for text in ["⚙\u{fe0f} set", "👍🏽 ok", "👨\u{200d}💻 dev", "سلام"] {
             assert_eq!(styled(text, &[], 20, "", ""), (text.to_string(), term::width(text)));
         }
-        assert_eq!(styled_tail("notes/👨\u{200d}💻.md", &[], 6, "", ""), ("…👨\u{200d}💻.md".to_string(), 6));
-        assert_eq!(styled_tail("notes/👨\u{200d}💻.md", &[], 5, "", ""), ("….md".to_string(), 4));
         assert_eq!(tail("notes/👍🏽/سلام", 6), ("…/سلام".to_string(), 6));
         assert_eq!(styled("👍🏽👍🏽👍🏽", &[], 5, "", ""), ("👍🏽👍🏽…".to_string(), 5));
     }
@@ -829,33 +941,42 @@ mod tests {
     #[test]
     fn a_light_theme_paints_the_list_light() {
         let light = crate::theme::builtin("github-light").unwrap().palette;
-        let mut p = picker(vec![item("a.md", "A", 60), item("b.md", "B", 120)]);
-        p.done = true;
+        let mut p = picker(vec![folder("d"), file("a.md"), file("b.md")]);
+        p.handle(Key::Down, 60, 10);
         let mut out = String::new();
-        p.draw(&mut out, 60, 10, SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000), &light);
+        p.draw(&mut out, 60, 10, &light);
+        let colors = [light.bg, light.fg, light.fg_muted, light.fg_bright, light.selection_bg, light.bar_bg, light.border, light.link];
         let drawn = crate::viewer::sgr_colors(&out);
-        for c in [light.bg, light.fg, light.fg_muted, light.fg_bright, light.selection_bg, light.bar_bg, light.border] {
+        for c in colors {
             assert!(drawn.contains(&c), "{c:?} not drawn");
         }
-        assert!(drawn.iter().all(|c| [light.bg, light.fg, light.fg_muted, light.fg_bright, light.selection_bg, light.bar_bg, light.border].contains(c)), "{drawn:?}");
+        assert!(drawn.iter().all(|c| colors.contains(c)), "{drawn:?}");
         assert!(out.starts_with(&format!("\x1b[0m{}\x1b[1;1H\x1b[2K", crate::theme::bg(light.bg))));
         assert!(!out.contains("\x1b[2J"), "a full clear drops the previews in Rex");
     }
 
-    fn item(rel: &str, title: &str, age_s: u64) -> Item {
-        Item { path: PathBuf::from("/r").join(rel), rel: rel.into(), title: title.into(), mtime: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 - age_s) }
+    fn entry_of(name: &str, kind: Kind) -> Entry {
+        Entry { path: PathBuf::from("/r").join(name), name: name.into(), kind, mtime: SystemTime::UNIX_EPOCH }
     }
 
-    fn picker(items: Vec<Item>) -> Picker {
+    fn file(name: &str) -> Entry {
+        entry_of(name, Kind::File)
+    }
+
+    fn folder(name: &str) -> Entry {
+        entry_of(name, Kind::Dir)
+    }
+
+    fn picker(entries: Vec<Entry>) -> Picker {
         let mut p = Picker::new(PathBuf::from("/r"));
         p.done = true;
-        p.items.extend(items);
+        p.entries.extend(entries);
         p.resort();
         p
     }
 
     fn names(p: &Picker) -> Vec<&str> {
-        p.rows.iter().map(|r| p.items[r.item].rel.as_str()).collect()
+        p.rows.iter().map(|r| p.entries[r.item].name.as_str()).collect()
     }
 
     fn typed(p: &mut Picker, s: &str) {
@@ -864,28 +985,56 @@ mod tests {
         }
     }
 
+    /// A folder for one test, emptied first. `files` ending in `/` are folders.
+    fn tree(tag: &str, files: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mddog-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for f in files {
+            let p = dir.join(f);
+            if f.ends_with('/') {
+                std::fs::create_dir_all(p).unwrap();
+            } else {
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, "# T\n").unwrap();
+            }
+        }
+        std::fs::canonicalize(dir).unwrap()
+    }
+
+    /// Waits for the walk to end, then gives the rows' names in order.
+    fn walked(p: &mut Picker) -> Vec<String> {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !p.done && Instant::now() < until {
+            p.receive();
+        }
+        names(p).into_iter().map(String::from).collect()
+    }
+
     #[test]
     fn hits_count_chars_in_decomposed_names() {
-        let mut p = picker(vec![item("cafe\u{301}.md", "", 1), item("re\u{301}sume\u{301}/x.md", "", 2)]);
+        let mut p = picker(vec![file("cafe\u{301}.md"), file("re\u{301}sume\u{301}.md")]);
         typed(&mut p, "md");
         let hits: Vec<Vec<u32>> = p.rows.iter().map(|r| r.hits.clone()).collect();
-        assert_eq!(hits, [vec![6, 7], vec![11, 12]]);
+        assert_eq!(hits, [vec![6, 7], vec![9, 10]]);
     }
 
     #[test]
-    fn p01_newest_first_before_typing() {
-        let p = picker(vec![item("old.md", "", 500), item("new.md", "", 10), item("mid.md", "", 100)]);
-        assert_eq!(names(&p), ["new.md", "mid.md", "old.md"]);
+    fn p01_folders_first_then_files_a_to_z() {
+        let p = picker(vec![file("b.md"), folder("zeta"), file("A.md"), folder("Alpha"), file("c.md")]);
+        assert_eq!(names(&p), ["Alpha", "zeta", "A.md", "b.md", "c.md"]);
+        assert_eq!(p.selected(), Some(Path::new("/r/Alpha")));
     }
 
     #[test]
-    fn p02_typing_filters_by_path_and_title() {
-        let mut p = picker(vec![item("docs/behavior.md", "Behavior spec", 1), item("README.md", "mddog", 2), item("notes/x.md", "Readme notes", 3)]);
+    fn p02_typing_filters_names_in_this_folder() {
+        let mut p = picker(vec![folder("docs"), file("README.md"), file("readme-notes.md"), file("x.md")]);
         typed(&mut p, "readme");
-        assert_eq!(names(&p), ["README.md", "notes/x.md"]);
-        assert_eq!(p.rows[0].hits, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(names(&p), ["readme-notes.md", "README.md"]);
+        assert_eq!(p.rows[1].hits, [0, 1, 2, 3, 4, 5]);
         p.handle(Key::Ctrl('u'), 80, 24);
-        assert_eq!(p.rows.len(), 3);
+        assert_eq!(p.rows.len(), 4);
+        typed(&mut p, "doc");
+        assert_eq!(names(&p), ["docs"], "folders match by name too");
         typed(&mut p, "zzz");
         assert!(p.rows.is_empty());
         assert_eq!(p.handle(Key::Enter, 80, 24), Pick::Nothing);
@@ -893,7 +1042,7 @@ mod tests {
 
     #[test]
     fn p03_arrows_and_ctrl_n_p_move() {
-        let mut p = picker(vec![item("a.md", "", 1), item("b.md", "", 2), item("c.md", "", 3)]);
+        let mut p = picker(vec![file("a.md"), file("b.md"), file("c.md")]);
         assert_eq!(p.handle(Key::Down, 80, 24), Pick::Redraw);
         p.handle(Key::Ctrl('n'), 80, 24);
         assert_eq!(p.selected(), Some(Path::new("/r/c.md")));
@@ -909,7 +1058,7 @@ mod tests {
 
     #[test]
     fn p04_enter_opens_and_esc_closes() {
-        let mut p = picker(vec![item("a.md", "", 1), item("b.md", "", 2)]);
+        let mut p = picker(vec![file("a.md"), file("b.md")]);
         p.handle(Key::Down, 80, 24);
         assert_eq!(p.handle(Key::Enter, 80, 24), Pick::Open(PathBuf::from("/r/b.md")));
         assert_eq!(p.handle(Key::Esc, 80, 24), Pick::Close);
@@ -919,7 +1068,7 @@ mod tests {
 
     #[test]
     fn p05_click_opens_a_row() {
-        let mut p = picker(vec![item("a.md", "", 1), item("b.md", "", 2)]);
+        let mut p = picker(vec![file("a.md"), file("b.md")]);
         let mut click = |row| {
             p.handle(Key::Mouse(Click::Press, 5, row), 80, 24);
             p.handle(Key::Mouse(Click::Release, 5, row), 80, 24)
@@ -932,15 +1081,125 @@ mod tests {
     }
 
     #[test]
+    fn enter_on_a_folder_lists_it_and_clears_the_filter() {
+        let dir = tree("enter", &["a.md", "sub/b.md", "sub/deep/c.md", "sub/notes.txt"]);
+        let (wake, _w) = mpsc::channel();
+        let mut p = Picker::new(dir.clone());
+        p.list(wake);
+        assert_eq!(walked(&mut p), ["sub", "a.md"]);
+        typed(&mut p, "su");
+        assert_eq!(p.handle(Key::Enter, 80, 24), Pick::Redraw);
+        assert_eq!((p.dir.as_path(), p.query.as_str()), (dir.join("sub").as_path(), ""));
+        assert_eq!(walked(&mut p), ["..", "deep", "b.md"]);
+        assert_eq!(p.selected(), Some(dir.join("sub/deep").as_path()), "the first entry after .. is selected");
+        // A click on a folder does what Enter does.
+        p.handle(Key::Mouse(Click::Press, 5, 5), 80, 24);
+        assert_eq!(p.handle(Key::Mouse(Click::Release, 5, 5), 80, 24), Pick::Redraw);
+        assert_eq!(walked(&mut p), ["..", "c.md"]);
+        assert_eq!(p.handle(Key::Enter, 80, 24), Pick::Open(dir.join("sub/deep/c.md")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn dot_dot_goes_up_and_selects_the_folder_left() {
+        let dir = tree("up", &["a.md", "sub/b.md", "sub/deep/c.md"]);
+        let (wake, _w) = mpsc::channel();
+        let mut p = Picker::new(dir.clone());
+        p.open_in(&dir.join("sub/deep"), None);
+        p.list(wake);
+        assert_eq!(walked(&mut p), ["..", "c.md"]);
+        p.handle(Key::Home, 80, 24);
+        assert_eq!(p.handle(Key::Enter, 80, 24), Pick::Redraw);
+        assert_eq!(walked(&mut p), ["..", "deep", "b.md"]);
+        assert_eq!(p.selected(), Some(dir.join("sub/deep").as_path()));
+        p.handle(Key::Home, 80, 24);
+        p.handle(Key::Enter, 80, 24);
+        assert_eq!(walked(&mut p), ["sub", "a.md"], "no .. at the root");
+        assert_eq!(p.selected(), Some(dir.join("sub").as_path()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn typing_keeps_dot_dot_and_selects_the_first_match() {
+        let mut p = picker(vec![file("a.md"), file("b.md")]);
+        p.dir = PathBuf::from("/r/sub");
+        p.entries.push(entry_of("..", Kind::Up));
+        p.resort();
+        typed(&mut p, "b");
+        assert_eq!(names(&p), ["..", "b.md"]);
+        assert_eq!(p.selected(), Some(Path::new("/r/b.md")));
+        typed(&mut p, "zz");
+        assert_eq!(names(&p), [".."]);
+        let mut out = String::new();
+        p.draw(&mut out, 80, 24, &dark());
+        assert!(out.contains("No entries match"));
+    }
+
+    #[test]
+    fn ctrl_p_opens_in_the_file_s_folder_with_it_selected() {
+        let dir = tree("open-in", &["a.md", "sub/b.md", "sub/c.md", "sub/d.md"]);
+        let (wake, _w) = mpsc::channel();
+        let mut p = Picker::new(dir.clone());
+        p.query = "x".into();
+        p.open_in(&dir.join("sub"), Some(&dir.join("sub/c.md")));
+        assert_eq!(p.query, "", "another folder clears the filter");
+        p.list(wake.clone());
+        assert_eq!(walked(&mut p), ["..", "b.md", "c.md", "d.md"]);
+        assert_eq!(p.selected(), Some(dir.join("sub/c.md").as_path()));
+        // A folder outside the root shows the root.
+        p.open_in(Path::new("/"), None);
+        p.list(wake);
+        assert_eq!(walked(&mut p), ["sub", "a.md"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn around_skips_folders() {
+        let mut p = picker(vec![folder("d"), file("a.md"), file("b.md")]);
+        assert!(p.around().is_empty(), "a selected folder has no page to preview");
+        p.handle(Key::Down, 80, 24);
+        let names = |p: &Picker| p.around().iter().map(|(f, _)| f.file_name().unwrap().to_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&p), ["a.md", "b.md"]);
+        assert_eq!(p.selected_folder(), None);
+        p.handle(Key::Up, 80, 24);
+        assert_eq!(p.selected_folder(), Some(Path::new("/r/d")));
+    }
+
+    #[test]
+    fn a_selected_folder_previews_its_entries_as_text() {
+        let dir = tree("peek", &["a.md", "docs/x.md", "docs/inner/", "docs/y.txt", "empty/"]);
+        let (wake, _w) = mpsc::channel();
+        let mut p = Picker::new(dir.clone());
+        (p.pv, p.hidden) = (ListPreview::default(), false);
+        p.list(wake);
+        walked(&mut p);
+        assert_eq!(p.selected(), Some(dir.join("docs").as_path()));
+        let mut out = String::new();
+        p.draw(&mut out, 150, 40, &dark());
+        // At 150x40 the preview starts at column 76 and row 4, with its label on row 3.
+        let link = fg(dark().link);
+        assert!(out.contains(&format!("\x1b[4;77H{link}{ICON_DIR} {link}inner")), "{out}");
+        assert!(out.contains(&format!("{ICON_FILE} {}x.md", fg(dark().fg))));
+        assert!(!out.contains("y.txt"));
+        assert!(out.contains(" docs/ "), "the label names the folder");
+        p.handle(Key::Down, 150, 40);
+        let mut out = String::new();
+        p.draw(&mut out, 150, 40, &dark());
+        assert!(out.contains("No folders or Markdown files"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_relist_after_scrolling_draws() {
         let (wake, _w) = mpsc::channel();
-        let mut p = picker((0..50).map(|i| item(&format!("f{i}.md"), "", i)).collect());
+        let mut p = picker((0..50).map(|i| file(&format!("f{i:02}.md"))).collect());
         p.handle(Key::End, 80, 10);
-        p.draw(&mut String::new(), 80, 10, SystemTime::UNIX_EPOCH, &dark());
+        p.draw(&mut String::new(), 80, 10, &dark());
         assert!(p.top > 0);
         p.root = std::env::temp_dir().join("mddog-no-such-dir");
+        p.dir = p.root.clone();
         p.list(wake);
-        p.draw(&mut String::new(), 80, 10, SystemTime::UNIX_EPOCH, &dark());
+        p.draw(&mut String::new(), 80, 10, &dark());
         assert_eq!(p.top, 0, "the emptied list scrolls back to its top");
     }
 
@@ -957,26 +1216,17 @@ mod tests {
         let mut p = picker(vec![]);
         p.note = Some("Can't open \x1b]0;x\x07a.md".into());
         let mut out = String::new();
-        p.draw(&mut out, 80, 10, SystemTime::UNIX_EPOCH, &dark());
+        p.draw(&mut out, 80, 10, &dark());
         assert!(!out.contains("\x1b]0;"));
     }
 
     #[test]
     fn a_new_batch_keeps_the_selection() {
-        let mut p = picker(vec![item("a.md", "", 5), item("b.md", "", 6)]);
+        let mut p = picker(vec![file("a.md"), file("b.md")]);
         p.handle(Key::Down, 80, 24);
-        p.items.extend(vec![item("new.md", "", 1)]);
+        p.entries.extend(vec![file("0.md")]);
         p.resort();
         assert_eq!(p.selected(), Some(Path::new("/r/b.md")));
-    }
-
-    #[test]
-    fn titles_skip_front_matter_and_code() {
-        assert_eq!(title("---\ntitle: x\n# no\n---\n\n```\n# code\n```\n## Real one ##\n"), "Real one");
-        assert_eq!(title("text\n#nospace\n    # indented code\n# Yes"), "Yes");
-        assert_eq!(title("no heading"), "");
-        assert_eq!(title("# C#\n"), "C#");
-        assert_eq!(title("````\n```\n# in code\n````\n# After"), "After");
     }
 
     #[test]
@@ -1002,7 +1252,7 @@ mod tests {
         assert!(!p.follow(&dir.join("a/sub"), &dir), "a repo inside the root keeps the root");
         assert_eq!(p.query, "x");
         assert!(p.follow(&dir.join("b/docs"), &dir));
-        assert_eq!((p.root.as_path(), p.query.as_str()), (dir.join("b").as_path(), ""));
+        assert_eq!((p.root.as_path(), p.dir.as_path(), p.query.as_str()), (dir.join("b").as_path(), dir.join("b").as_path(), ""));
         // A list of a plain folder keeps it for its own files and follows a file into a repo.
         let mut p = Picker::new(dir.join("notes"));
         assert!(!p.follow(&dir.join("notes"), &dir));
@@ -1011,80 +1261,65 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    fn walked(p: &mut Picker) -> Vec<&str> {
-        let until = Instant::now() + Duration::from_secs(5);
-        while !p.done && Instant::now() < until {
-            p.receive();
-        }
-        let mut got: Vec<&str> = p.items.iter().map(|i| i.rel.as_str()).collect();
-        got.sort_unstable();
-        got
-    }
-
     #[test]
     fn walk_skips_hidden_ignored_and_other_files() {
-        let dir = std::env::temp_dir().join(format!("mddog-walk-{}", std::process::id()));
-        for f in ["a.md", "b.MD", "c.markdown", "d.txt", "e.mdx", ".hidden/e.md", "ignored/f.md", "sub/g.md"] {
-            let p = dir.join(f);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, "# T\n").unwrap();
-        }
+        let dir = tree("walk", &["a.md", "b.MD", "c.markdown", "d.txt", "e.mdx", ".hidden/e.md", ".h.md", "ignored/f.md", "sub/g.md", "empty/", "scripts/run.sh"]);
         std::fs::write(dir.join(".gitignore"), "ignored/\n").unwrap();
         let (wake, _w) = mpsc::channel();
         let mut p = Picker::new(dir.clone());
         p.list(wake);
-        assert_eq!(walked(&mut p), ["a.md", "b.MD", "c.markdown", "sub/g.md"]);
-        assert!(p.items.iter().all(|i| i.title == "T"));
+        assert_eq!(walked(&mut p), ["empty", "scripts", "sub", "a.md", "b.MD", "c.markdown"], "folders show even without Markdown inside");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn ctrl_g_adds_ignored_and_hidden_files_but_not_dependencies() {
-        let dir = std::env::temp_dir().join(format!("mddog-walk-all-{}", std::process::id()));
-        let files = [
-            "a.md",
-            ".claude/plan.md",
-            "notes/n.md",
-            "node_modules/pkg/README.md",
-            ".venv/lib/README.md",
-            "target/doc/x.md",
-            "vendor/tracked.md",
-            ".git/x.md",
-            "clone/.git/HEAD",
-            "clone/README.md",
-            ".claude/worktrees/w/.git",
-            ".claude/worktrees/w/a.md",
-        ];
-        for f in files {
-            let p = dir.join(f);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, "# T\n").unwrap();
-        }
-        std::fs::write(dir.join(".gitignore"), "notes/\nnode_modules/\n.venv/\ntarget/\nclone/\n").unwrap();
+    fn ctrl_g_adds_ignored_and_hidden_entries_but_not_dependencies() {
+        let dir = tree(
+            "walk-all",
+            &[
+                "a.md",
+                ".h.md",
+                "ign.md",
+                ".claude/plan.md",
+                "notes/n.md",
+                "node_modules/pkg/README.md",
+                ".venv/lib/README.md",
+                "target/doc/x.md",
+                "vendor/tracked.md",
+                ".git/x.md",
+                "clone/.git/HEAD",
+                "clone/README.md",
+            ],
+        );
+        std::fs::write(dir.join(".gitignore"), "notes/\nnode_modules/\n.venv/\ntarget/\nclone/\nign.md\n").unwrap();
         let (wake, _w) = mpsc::channel();
         let mut p = Picker::new(dir.clone());
-        p.query = "md".into();
         p.list(wake);
-        assert_eq!(walked(&mut p), ["a.md", "vendor/tracked.md"]);
+        assert_eq!(walked(&mut p), ["vendor", "a.md"]);
+        p.handle(Key::Down, 80, 24);
+        typed(&mut p, "a");
         assert_eq!(p.handle(Key::Ctrl('g'), 80, 24), Pick::Redraw);
-        assert_eq!(p.query, "md", "the filter stays");
-        assert_eq!(walked(&mut p), [".claude/plan.md", "a.md", "notes/n.md", "vendor/tracked.md"]);
+        assert_eq!(p.query, "a", "the filter stays");
+        p.handle(Key::Ctrl('u'), 80, 24);
+        assert_eq!(walked(&mut p), [".claude", "notes", "vendor", ".h.md", "a.md", "ign.md"]);
+        assert_eq!(p.selected(), Some(dir.join("a.md").as_path()), "the selection stays");
         let mut out = String::new();
-        p.draw(&mut out, 100, 24, SystemTime::UNIX_EPOCH, &dark());
-        assert!(out.contains("with ignored"), "the header says ignored files show");
+        p.draw(&mut out, 100, 24, &dark());
+        assert!(out.contains("with ignored"), "the header says ignored entries show");
         p.handle(Key::Ctrl('g'), 80, 24);
-        assert_eq!(walked(&mut p), ["a.md", "vendor/tracked.md"]);
+        assert_eq!(walked(&mut p), ["vendor", "a.md"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn rows_fit_the_width_and_mark_matches() {
-        let mut p = picker(vec![item("a-very-long-folder-name/and-a-long-file-name.md", "A title that is long", 7200)]);
+        let mut p = picker(vec![file("a-very-long-file-name-that-goes-on-and-on.md")]);
         typed(&mut p, "long");
         let mut out = String::new();
-        p.draw(&mut out, 40, 10, SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000), &dark());
-        assert!(out.contains("2h"));
+        p.draw(&mut out, 40, 10, &dark());
+        assert!(out.contains(&format!("{ICON_FILE} ")));
         assert!(out.contains('…'));
+        assert!(out.contains(&bg(dark().selection_bg)), "the selection is a bar");
         assert_eq!(tail("/a/long/path", 6), ("…/path".to_string(), 6));
         assert_eq!(tail("/a", 6), ("/a".to_string(), 2));
         let (s, w) = styled("abcdef", &[1, 2], 4, "B", "H");
@@ -1092,11 +1327,29 @@ mod tests {
     }
 
     #[test]
-    fn ages_are_short() {
-        assert_eq!(age(Duration::from_secs(5)), "now");
-        assert_eq!(age(Duration::from_secs(3 * 3600)), "3h");
-        assert_eq!(age(Duration::from_secs(3 * 86_400)), "3d");
-        assert_eq!(age(Duration::from_secs(400 * 86_400)), "1y");
+    fn the_header_counts_folders_and_files() {
+        let mut p = picker(vec![folder("d"), file("a.md"), file("b.md")]);
+        let mut out = String::new();
+        p.draw(&mut out, 80, 24, &dark());
+        assert!(out.contains("1 folder, 2 files"), "{out}");
+        typed(&mut p, "a");
+        let mut out = String::new();
+        p.draw(&mut out, 80, 24, &dark());
+        assert!(out.contains("1 of 3 entries"));
+    }
+
+    #[test]
+    fn icons_show_the_kind_and_an_open_folder_when_selected() {
+        assert_eq!(folder("d").icon(true), ICON_DIR_OPEN);
+        assert_eq!(folder("d").icon(false), ICON_DIR);
+        assert_eq!(file("a.md").icon(true), ICON_FILE);
+        assert_eq!(entry_of("..", Kind::Up).icon(false), ICON_UP);
+    }
+
+    #[test]
+    fn a_long_name_is_cut_at_the_end() {
+        let (s, w) = styled("a-very-long-name.md", &[], 8, "", "");
+        assert_eq!((s.as_str(), w), ("a-very-…", 8));
     }
 
     fn pv(f: impl FnOnce(&mut ListPreview)) -> ListPreview {
@@ -1141,7 +1394,7 @@ mod tests {
 
     #[test]
     fn ctrl_t_hides_the_preview_and_a_click_on_it_opens_nothing() {
-        let mut p = picker(vec![item("a.md", "A", 60), item("b.md", "B", 120)]);
+        let mut p = picker(vec![file("a.md"), file("b.md")]);
         p.pv = ListPreview::default();
         p.hidden = false;
         assert!(p.split(150, 40).preview.is_some());
@@ -1160,7 +1413,7 @@ mod tests {
 
     #[test]
     fn a_reload_takes_the_new_preview_and_keeps_ctrl_t_unless_the_default_changed() {
-        let mut p = picker(vec![item("a.md", "A", 60)]);
+        let mut p = picker(vec![file("a.md")]);
         let shown = ListPreview { show_by_default: true, ..ListPreview::default() };
         let left = ListPreview { position: Position::Left, ..shown };
         p.hidden = true;
@@ -1174,21 +1427,11 @@ mod tests {
 
     #[test]
     fn around_is_the_selection_then_its_neighbors() {
-        let mut p = picker(vec![item("a.md", "A", 60), item("b.md", "B", 120), item("c.md", "C", 180)]);
+        let mut p = picker(vec![file("a.md"), file("b.md"), file("c.md")]);
         let names = |p: &Picker| p.around().iter().map(|(f, _)| f.file_name().unwrap().to_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(names(&p), ["a.md", "b.md"]);
         p.handle(Key::Down, 80, 24);
         assert_eq!(names(&p), ["b.md", "c.md", "a.md"]);
-    }
-
-    #[test]
-    fn a_long_path_keeps_its_file_name() {
-        let (s, w) = styled_tail("docs/guides/setup/install.md", &[], 14, "", "*");
-        assert_eq!((s.as_str(), w), ("…up/install.md", 14));
-        // The hits in the dropped start are dropped, and the rest move with the text.
-        let (s, _) = styled_tail("abc/def.md", &[0, 4, 5], 7, "-", "*");
-        assert_eq!(s, "-…-*de-f.md");
-        assert_eq!(styled_tail("a.md", &[], 14, "", "*").0, "a.md");
     }
 
     #[test]
@@ -1210,7 +1453,7 @@ mod tests {
 
     #[test]
     fn a_click_needs_its_press_and_release_on_list_rows() {
-        let mut p = picker(vec![item("a.md", "A", 60), item("b.md", "B", 120)]);
+        let mut p = picker(vec![file("a.md"), file("b.md")]);
         (p.pv, p.hidden) = (ListPreview::default(), false);
         // At 150x40 the list takes columns 1 to 74, the line is column 75, and the preview starts at 76.
         let click = |p: &mut Picker, press: (u16, u16), release: (u16, u16)| {
@@ -1234,7 +1477,7 @@ mod tests {
 
     #[test]
     fn the_wheel_over_the_preview_scrolls_it_and_elsewhere_moves_the_selection() {
-        let mut p = picker(vec![item("a.md", "A", 60), item("b.md", "B", 120), item("c.md", "C", 180)]);
+        let mut p = picker(vec![file("a.md"), file("b.md"), file("c.md")]);
         (p.pv, p.hidden) = (ListPreview::default(), false);
         // At 150x40 the preview takes columns 76 to 150 and rows 4 to 39.
         let a = Some(Path::new("/r/a.md"));
@@ -1257,7 +1500,7 @@ mod tests {
 
     #[test]
     fn the_preview_scroll_stops_at_its_end_and_starts_over_on_another_file() {
-        let mut p = picker(vec![item("a.md", "A", 60), item("b.md", "B", 120)]);
+        let mut p = picker(vec![file("a.md"), file("b.md")]);
         (p.pv, p.hidden) = (ListPreview::default(), false);
         let wheel = |p: &mut Picker, down: bool| p.handle(if down { Key::WheelDown(100, 10) } else { Key::WheelUp(100, 10) }, 150, 40);
         assert_eq!(wheel(&mut p, true), Pick::Nothing, "nothing drawn yet, nothing to scroll");
@@ -1286,7 +1529,7 @@ mod tests {
 
     #[test]
     fn the_preview_keys_scroll_it_and_keep_the_selection() {
-        let mut p = picker(vec![item("a.md", "A", 60), item("b.md", "B", 120)]);
+        let mut p = picker(vec![file("a.md"), file("b.md")]);
         (p.pv, p.hidden) = (ListPreview::default(), false);
         // At 150x40 the preview has 36 rows, so a screen is 34.
         let a = Some(Path::new("/r/a.md"));
@@ -1309,7 +1552,7 @@ mod tests {
 
     #[test]
     fn a_scroll_past_what_is_drawn_stays_until_the_end_is_known() {
-        let mut p = picker(vec![item("a.md", "A", 60)]);
+        let mut p = picker(vec![file("a.md")]);
         (p.pv, p.hidden) = (ListPreview::default(), false);
         p.set_preview_rows(50);
         p.limit_preview(10, false);
@@ -1335,14 +1578,14 @@ mod tests {
     #[test]
     fn the_hint_row_names_the_preview_keys_while_it_shows() {
         let pal = crate::theme::builtin("github-light").unwrap().palette;
-        let mut p = picker(vec![item("a.md", "A", 60)]);
+        let mut p = picker(vec![file("a.md")]);
         (p.pv, p.hidden) = (ListPreview::default(), false);
         let mut out = String::new();
-        p.draw(&mut out, 80, 40, SystemTime::UNIX_EPOCH, &pal);
+        p.draw(&mut out, 80, 40, &pal);
         assert!(out.contains("Ctrl-e/y") && !out.contains("Ctrl-g"), "{out}");
         p.hidden = true;
         let mut out = String::new();
-        p.draw(&mut out, 80, 40, SystemTime::UNIX_EPOCH, &pal);
+        p.draw(&mut out, 80, 40, &pal);
         assert!(!out.contains("Ctrl-e/y") && out.contains("Ctrl-g"));
         let map = Keymap::build(&[("preview_line_down".to_string(), vec!["Down".to_string()])].into(), &mut vec![], &mut vec![]);
         assert_eq!(scroll_hint(&map).as_deref(), Some("↓/Ctrl-y"));
