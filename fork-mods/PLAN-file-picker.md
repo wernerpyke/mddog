@@ -1,6 +1,6 @@
 # PLAN: folder-by-folder file list
 
-Status: built and tested on branch `feat/folder-file-list`. Next: step 8 (try it by hand), then step 9 (local install). Last updated: 2026-12-21.
+Status: built and tested on branch `feat/folder-file-list`. Tried by hand: all good. Next: step 9 (local install). Last updated: 2026-12-22.
 
 **Starting a new session?** Read "Progress" below first.
 
@@ -215,8 +215,8 @@ python3 reference/keymap-check.py
 | 5 | `view.rs`: Ctrl-p opens in the file's folder with the file selected | Done (`5da33b9`) |
 | 6 | Fix `tests/help.rs` and add the pty tests | Done (`1ae5e82`, `5da33b9`) |
 | 7 | `docs/behavior.md`, website docs, `fork-mods/README.md` | Done (`fff0b56`) |
-| 8 | Try it by hand in Ghostty or kitty with a Nerd Font: light and dark themes, preview right and bottom, an 80-column window. Check the icons look right (code points below) | **Next** |
-| 9 | Replace the Homebrew `mdd` with a link to the local build. See "Local install" below | To do. Needs the user's OK: it changes the system `mdd` |
+| 8 | Try it by hand in Ghostty or kitty with a Nerd Font: light and dark themes, preview right and bottom, an 80-column window. Check the icons look right (code points below) | Done (2026-12-22, by the user, in `~/Dark/dnd_builder`) |
+| 9 | Replace the Homebrew `mdd` with a link to the local build. See "Local install" below | **Next**. Needs the user's OK: it changes the system `mdd` |
 
 ## Progress
 
@@ -237,7 +237,7 @@ Notes for whoever picks this up next.
 - `picker.rs` holds almost all of the change. Rows are `Entry { path, name, kind: Kind::{Up, Dir, File}, mtime }`. `read_folder()` lists one folder (depth 1) for both the list thread and the folder preview. `Picker::open_in(folder, file)` sets the folder and the entry to select. `fresh` keeps the first entry after `..` selected until a key moves the selection.
 - `view.rs` changed in only 2 places: `Action::Browse` calls `open_in` (4 lines), and the two `draw()` calls lost their time argument (rows no longer show an age). `preview_keys()` and `draw_label()` needed **no** change: `around()` returns no files while a folder is selected, and the existing code then removes the page preview and its label.
 - `tests/help.rs`: `scratch()` now writes a `.gitignore` with `/mddog/` and `/cfg/`, so the tests' own config folders don't show in the list. Tests that waited for a file's heading now wait for its name, or for the `FILE_ICON` / `UP_ICON` constants.
-- Icons used: folder U+F07B, selected folder U+F07C, Markdown file U+F48A, `..` U+F0AA. Not yet checked by eye in a Nerd Font terminal (step 8).
+- Icons used: folder U+F07B, selected folder U+F07C, Markdown file U+F48A, `..` U+F0AA. Checked by eye in step 8.
 - Not done, optional: rounded ends on the selection bar (Nerd Font half-circles U+E0B6, U+E0B4).
 
 ### Known issues
@@ -249,9 +249,8 @@ Notes for whoever picks this up next.
 ### To continue
 
 1. `cd /Users/wernerpyke/Github/mddog && git switch feat/folder-file-list && git status` (expect a clean tree).
-2. Step 8: `cargo build --release --locked`, then run `target/release/mdd` in a Nerd Font terminal from a folder with sub-folders and Markdown files. Fix what looks wrong, with a test for each fix.
-3. Step 9: ask the user first, then follow "Local install" below.
-4. Then ask the user whether to merge the branch into the fork's `main`, and whether to push to `origin`.
+2. Step 9: ask the user first, then follow "Local install" below.
+3. Then ask the user whether to merge the branch into the fork's `main`, and whether to push to `origin`.
 
 ## Local install
 
