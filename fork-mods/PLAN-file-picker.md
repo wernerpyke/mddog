@@ -1,6 +1,6 @@
 # PLAN: folder-by-folder file list
 
-Status: built and tested on branch `feat/folder-file-list`. Tried by hand: all good. Next: step 9 (local install). Last updated: 2026-12-22.
+Status: built, tested, tried by hand and installed locally, on branch `feat/folder-file-list`. Next: decide on merge and push. Last updated: 2026-12-22.
 
 **Starting a new session?** Read "Progress" below first.
 
@@ -216,7 +216,7 @@ python3 reference/keymap-check.py
 | 6 | Fix `tests/help.rs` and add the pty tests | Done (`1ae5e82`, `5da33b9`) |
 | 7 | `docs/behavior.md`, website docs, `fork-mods/README.md` | Done (`fff0b56`) |
 | 8 | Try it by hand in Ghostty or kitty with a Nerd Font: light and dark themes, preview right and bottom, an 80-column window. Check the icons look right (code points below) | Done (2026-12-22, by the user, in `~/Dark/dnd_builder`) |
-| 9 | Replace the Homebrew `mdd` with a link to the local build. See "Local install" below | **Next**. Needs the user's OK: it changes the system `mdd` |
+| 9 | Replace the Homebrew `mdd` with a link to the local build. See "Local install" below | Done (2026-12-22). The user chose to uninstall Homebrew's `mddog` |
 
 ## Progress
 
@@ -249,20 +249,18 @@ Notes for whoever picks this up next.
 ### To continue
 
 1. `cd /Users/wernerpyke/Github/mddog && git switch feat/folder-file-list && git status` (expect a clean tree).
-2. Step 9: ask the user first, then follow "Local install" below.
-3. Then ask the user whether to merge the branch into the fork's `main`, and whether to push to `origin`.
+2. Ask the user whether to merge the branch into the fork's `main`, and whether to push to `origin`.
 
 ## Local install
 
-Today `/opt/homebrew/bin/mdd` is Homebrew's link to `../Cellar/mddog/1.11.0/bin/mdd`. Replace it with a soft link to the fork's release build. Then `mdd` on the command line, and the mddog Claude Code plugin (which runs `mdd` from `PATH`), use the fork.
+Done on 2026-12-22. `/opt/homebrew/bin/mdd` was Homebrew's link to version 1.11.0. Homebrew's `mddog` is now uninstalled, and the path is a soft link to the fork's release build. So `mdd` on the command line, and the mddog Claude Code plugin (which runs `mdd` from `PATH`), use the fork.
 
-Do this once:
+To do this on another Mac:
 
 ```sh
 cd /Users/wernerpyke/Github/mddog
 cargo build --release --locked                 # builds target/release/mdd
-brew unlink mddog                              # removes Homebrew's /opt/homebrew/bin/mdd link, keeps the formula installed
-brew pin mddog                                 # stops `brew upgrade` from upgrading and linking it again
+brew uninstall mddog                           # removes Homebrew's copy and its /opt/homebrew/bin/mdd link
 ln -s /Users/wernerpyke/Github/mddog/target/release/mdd /opt/homebrew/bin/mdd
 ```
 
@@ -279,13 +277,12 @@ After each code change, run `cargo build --release --locked` again. The link alw
 Notes:
 
 - `cargo clean` deletes `target/release/mdd`, so the link breaks until the next release build.
-- `brew doctor` may warn about an unlinked keg or a link it doesn't own. That is expected.
+- `brew doctor` may warn about a link it doesn't own. That is expected.
 - To go back to Homebrew's `mdd`:
 
   ```sh
   rm /opt/homebrew/bin/mdd
-  brew unpin mddog
-  brew link mddog
+  brew install qu8n/tap/mddog
   ```
 
 ## Risks
