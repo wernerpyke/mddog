@@ -40,6 +40,15 @@ python3 reference/keymap-check.py           # every test named in docs/behavior.
 - Docs site: `cd website && pnpm install && pnpm types:check && pnpm build`.
 - Linux tests from a Mac: see the `docker run` command in `CONTRIBUTING.md` (needs `--shm-size` and font packages).
 
+### `check.sh`
+
+`./check.sh` is the quality gate. It runs `cargo fmt --check`, Clippy, `cargo test --locked`, then `plugins/claude-code/check.sh` (type check, validation and tests of the plugin). It stops at the first failure.
+
+- The pre-push hook runs it only if the Git hooks are turned on (see above). They are off by default in a clone, so do not assume that a push was checked.
+- `.github/workflows/check.yml` runs it on pull requests and on pushes that change more than `website/`. `release.yml` runs it before a release.
+- With Rust 1.96, it stops at known Clippy errors in code that this fork did not change (see `fork-mods/README.md`), so the tests and plugin checks never run. In that case, run `cargo test --locked` and `plugins/claude-code/check.sh` separately, and look only at new Clippy errors in the files you changed.
+- Before a commit that changes code, run at least `cargo fmt --check` and `cargo test --locked`. Say which checks you did not run.
+
 ## Architecture in brief
 
 Pipeline: Markdown text → `render::doc::parse` → `Doc` (block tree) → `render::layout` → `Page` (display list in device pixels) → `Engine::snapshot` → RGBA tiles → the viewer sends them as Kitty images, or headless mode writes PNG/WebP files.
