@@ -446,7 +446,8 @@ fn scratch(name: &str) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("mddog")).unwrap();
     // The file list shows folders, and the config folders are not what a test lists.
-    std::fs::write(dir.join(".gitignore"), "/mddog/\n/cfg/\n").unwrap();
+    // An .ignore file, since the list shows gitignored folders.
+    std::fs::write(dir.join(".ignore"), "/mddog/\n/cfg/\n").unwrap();
     dir
 }
 

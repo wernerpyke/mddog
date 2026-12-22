@@ -121,6 +121,8 @@ pub struct Entry {
     pub name: String,
     pub kind: Kind,
     pub mtime: SystemTime,
+    /// Git ignores it, so it is drawn dimmed.
+    pub ignored: bool,
 }
 
 impl Entry {
@@ -131,6 +133,14 @@ impl Entry {
             Kind::Dir => ICON_DIR,
             Kind::File => ICON_FILE,
         }
+    }
+
+    fn color(&self, pal: &Palette) -> String {
+        fg(match self.kind {
+            _ if self.ignored => pal.fg_muted,
+            Kind::File => pal.fg,
+            Kind::Up | Kind::Dir => pal.link,
+        })
     }
 }
 
@@ -223,7 +233,7 @@ fn clean(s: &str) -> String {
 }
 
 /// A folder, or a file `listed` takes. Links count as what they point to.
-fn entry(path: PathBuf) -> Option<Entry> {
+fn entry(path: PathBuf, ignored: bool) -> Option<Entry> {
     let meta = std::fs::metadata(&path).ok()?;
     let kind = if meta.is_dir() {
         Kind::Dir
@@ -233,42 +243,41 @@ fn entry(path: PathBuf) -> Option<Entry> {
         return None;
     };
     let name = clean(&path.file_name()?.to_string_lossy());
-    Some(Entry { name, kind, mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), path })
+    Some(Entry { name, kind, mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), path, ignored })
 }
 
-/// Calls `found` with each folder and listed file directly in `dir`, skipping hidden and gitignored ones unless
-/// `all`. Even with `all`, it never gives the folders in `SKIPPED` or a folder with its own `.git`, unless the
-/// usual rules already list them. It stops when `found` returns false.
+/// Whether a walk may give `e`: not a folder in `SKIPPED`, nor one with its own `.git`. A link to a folder counts
+/// as a folder.
+fn wanted(e: &ignore::DirEntry) -> bool {
+    let skipped = || SKIPPED.iter().any(|s| e.file_name() == *s) || e.path().join(".git").exists();
+    e.depth() == 0 || !e.path().is_dir() || !skipped()
+}
+
+/// Calls `found` with each folder and listed file directly in `dir`: the usual ones, then with `all` the hidden
+/// ones, then the ones Git ignores, marked `ignored`. The hidden and ignored ones leave out what `wanted` refuses,
+/// and `.ignore` files hide entries from every pass. It stops when `found` returns false.
 fn read_folder(dir: &Path, all: bool, mut found: impl FnMut(Entry) -> bool) {
-    let mut seen = std::collections::HashSet::new();
-    let mut passes = vec![ignore::WalkBuilder::new(dir).require_git(false).max_depth(Some(1)).build()];
+    let walker = || {
+        let mut w = ignore::WalkBuilder::new(dir);
+        w.require_git(false).max_depth(Some(1));
+        w
+    };
+    let mut passes = vec![(walker(), false)];
     if all {
-        let extra = ignore::WalkBuilder::new(dir)
-            .standard_filters(false)
-            .ignore(true)
-            .parents(true)
-            .max_depth(Some(1))
-            .filter_entry(|e| {
-                let dir = e.file_type().is_some_and(|t| t.is_dir());
-                !dir || e.depth() == 0 || !(SKIPPED.iter().any(|s| e.file_name() == *s) || e.path().join(".git").exists())
-            })
-            .build();
-        passes.push(extra);
+        let mut hidden = walker();
+        hidden.hidden(false).filter_entry(wanted);
+        passes.push((hidden, false));
     }
-    for (pass, walker) in passes.into_iter().enumerate() {
-        for e in walker.flatten() {
-            if e.depth() == 0 {
+    let mut ignored = walker();
+    ignored.standard_filters(false).ignore(true).parents(true).hidden(!all).filter_entry(wanted);
+    passes.push((ignored, true));
+    let mut seen = std::collections::HashSet::new();
+    for (pass, ignored) in passes {
+        for e in pass.build().flatten() {
+            if e.depth() == 0 || !seen.insert(e.path().to_path_buf()) {
                 continue;
             }
-            let new = match (all, pass) {
-                (false, _) => true,
-                (true, 0) => seen.insert(e.path().to_path_buf()),
-                _ => !seen.contains(e.path()),
-            };
-            if !new {
-                continue;
-            }
-            let Some(it) = entry(e.into_path()) else { continue };
+            let Some(it) = entry(e.into_path(), ignored) else { continue };
             if !found(it) {
                 return;
             }
@@ -511,7 +520,7 @@ impl Picker {
         if self.dir != self.root
             && let Some(up) = self.dir.parent()
         {
-            self.entries.push(Entry { path: up.to_path_buf(), name: "..".into(), kind: Kind::Up, mtime: SystemTime::UNIX_EPOCH });
+            self.entries.push(Entry { path: up.to_path_buf(), name: "..".into(), kind: Kind::Up, mtime: SystemTime::UNIX_EPOCH, ignored: false });
         }
         self.resort();
         walk(self.dir.clone(), self.all, tx, wake, self.stop.clone());
@@ -780,14 +789,14 @@ impl Picker {
         } else if self.sel >= self.top + shown {
             self.top = self.sel + 1 - shown;
         }
-        let (dim, text, folder, bright) = (fg(pal.fg_muted), fg(pal.fg), fg(pal.link), format!("\x1b[1m{}", fg(pal.fg_bright)));
+        let (dim, text, bright) = (fg(pal.fg_muted), fg(pal.fg), format!("\x1b[1m{}", fg(pal.fg_bright)));
         let reset = pal.reset();
         // Not ESC[2J: Rex deletes unplaced images on a full clear, and the kept previews are unplaced.
         out.push_str(&reset);
         for r in 1..=rows {
             out.push_str(&format!("\x1b[{r};1H\x1b[2K"));
         }
-        let with = if self.all { " with ignored" } else { "" };
+        let with = if self.all { " with hidden" } else { "" };
         let total = self.entries.iter().filter(|e| e.kind != Kind::Up).count();
         let dirs = self.entries.iter().filter(|e| e.kind == Kind::Dir).count();
         let ups = self.rows.iter().filter(|r| self.entries[r.item].kind == Kind::Up).count();
@@ -818,8 +827,7 @@ impl Picker {
             let e = &self.entries[r.item];
             let active = self.top + n == self.sel;
             let bg = if active { bg(pal.selection_bg) } else { String::new() };
-            let color = if e.kind == Kind::File { &text } else { &folder };
-            let base = format!("{reset}{bg}{color}");
+            let base = format!("{reset}{bg}{}", e.color(pal));
             let (name, nw) = styled(&e.name, &r.hits, list_w.saturating_sub(4), &base, &format!("{bg}{bright}"));
             // The selection's background runs the list's whole width.
             let pad = " ".repeat(list_w.saturating_sub(3 + nw));
@@ -839,7 +847,7 @@ impl Picker {
             }
         }
         let mut hints: Vec<(String, &str)> =
-            [("↑↓", "move"), ("Enter", "open"), ("Esc", "back"), ("Ctrl-u", "clear"), ("Ctrl-t", "preview"), ("Ctrl-g", "ignored")].map(|(k, l)| (k.to_string(), l)).into();
+            [("↑↓", "move"), ("Enter", "open"), ("Esc", "back"), ("Ctrl-u", "clear"), ("Ctrl-t", "preview"), ("Ctrl-g", "hidden")].map(|(k, l)| (k.to_string(), l)).into();
         // Before Ctrl-g's, so it fits in 80 columns.
         if split.preview.is_some()
             && let Some(k) = scroll_hint(&crate::config::get().keys)
@@ -879,7 +887,7 @@ impl Picker {
         let more = peek.entries.len() > fits;
         let take = if more { fits.saturating_sub(1) } else { peek.entries.len() };
         for (r, e) in (a.row + 1..).zip(&peek.entries[..take]) {
-            let color = fg(if e.kind == Kind::File { pal.fg } else { pal.link });
+            let color = e.color(pal);
             let (name, _) = styled(&e.name, &[], room, &color, &color);
             out.push_str(&format!("\x1b[{r};{}H{color}{} {name}{reset}", a.col + 2, e.icon(false)));
         }
@@ -956,7 +964,7 @@ mod tests {
     }
 
     fn entry_of(name: &str, kind: Kind) -> Entry {
-        Entry { path: PathBuf::from("/r").join(name), name: name.into(), kind, mtime: SystemTime::UNIX_EPOCH }
+        Entry { path: PathBuf::from("/r").join(name), name: name.into(), kind, mtime: SystemTime::UNIX_EPOCH, ignored: false }
     }
 
     fn file(name: &str) -> Entry {
@@ -1008,6 +1016,10 @@ mod tests {
             p.receive();
         }
         names(p).into_iter().map(String::from).collect()
+    }
+
+    fn ignored(p: &Picker) -> Vec<&str> {
+        p.rows.iter().map(|r| &p.entries[r.item]).filter(|e| e.ignored).map(|e| e.name.as_str()).collect()
     }
 
     #[test]
@@ -1262,23 +1274,25 @@ mod tests {
     }
 
     #[test]
-    fn walk_skips_hidden_ignored_and_other_files() {
+    fn walk_skips_hidden_and_other_files_and_marks_ignored_ones() {
         let dir = tree("walk", &["a.md", "b.MD", "c.markdown", "d.txt", "e.mdx", ".hidden/e.md", ".h.md", "ignored/f.md", "sub/g.md", "empty/", "scripts/run.sh"]);
-        std::fs::write(dir.join(".gitignore"), "ignored/\n").unwrap();
+        std::fs::write(dir.join(".gitignore"), "ignored/\nb.MD\nd.txt\n").unwrap();
         let (wake, _w) = mpsc::channel();
         let mut p = Picker::new(dir.clone());
         p.list(wake);
-        assert_eq!(walked(&mut p), ["empty", "scripts", "sub", "a.md", "b.MD", "c.markdown"], "folders show even without Markdown inside");
+        assert_eq!(walked(&mut p), ["empty", "ignored", "scripts", "sub", "a.md", "b.MD", "c.markdown"], "folders show even without Markdown inside");
+        assert_eq!(ignored(&p), ["ignored", "b.MD"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn ctrl_g_adds_ignored_and_hidden_entries_but_not_dependencies() {
+    fn ctrl_g_adds_hidden_entries_but_not_dependencies() {
         let dir = tree(
             "walk-all",
             &[
                 "a.md",
                 ".h.md",
+                ".i.md",
                 "ign.md",
                 ".claude/plan.md",
                 "notes/n.md",
@@ -1291,23 +1305,80 @@ mod tests {
                 "clone/README.md",
             ],
         );
-        std::fs::write(dir.join(".gitignore"), "notes/\nnode_modules/\n.venv/\ntarget/\nclone/\nign.md\n").unwrap();
+        std::fs::write(dir.join(".gitignore"), "notes/\nnode_modules/\n.venv/\ntarget/\nclone/\nign.md\n.i.md\n").unwrap();
+        std::fs::create_dir(dir.join("web")).unwrap();
+        std::fs::write(dir.join("web/.gitignore"), "node_modules\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("node_modules"), dir.join("web/node_modules")).unwrap();
         let (wake, _w) = mpsc::channel();
         let mut p = Picker::new(dir.clone());
         p.list(wake);
-        assert_eq!(walked(&mut p), ["vendor", "a.md"]);
+        assert_eq!(walked(&mut p), ["notes", "vendor", "web", "a.md", "ign.md"]);
         p.handle(Key::Down, 80, 24);
         typed(&mut p, "a");
         assert_eq!(p.handle(Key::Ctrl('g'), 80, 24), Pick::Redraw);
         assert_eq!(p.query, "a", "the filter stays");
         p.handle(Key::Ctrl('u'), 80, 24);
-        assert_eq!(walked(&mut p), [".claude", "notes", "vendor", ".h.md", "a.md", "ign.md"]);
+        assert_eq!(walked(&mut p), [".claude", "notes", "vendor", "web", ".h.md", ".i.md", "a.md", "ign.md"]);
+        assert_eq!(ignored(&p), ["notes", ".i.md", "ign.md"], "a hidden entry is dimmed only when Git ignores it too");
         assert_eq!(p.selected(), Some(dir.join("a.md").as_path()), "the selection stays");
         let mut out = String::new();
         p.draw(&mut out, 100, 24, &dark());
-        assert!(out.contains("with ignored"), "the header says ignored entries show");
+        assert!(out.contains("with hidden"), "the header says hidden entries show");
         p.handle(Key::Ctrl('g'), 80, 24);
-        assert_eq!(walked(&mut p), ["vendor", "a.md"]);
+        assert_eq!(walked(&mut p), ["notes", "vendor", "web", "a.md", "ign.md"]);
+        p.enter(dir.join("web"), None);
+        assert_eq!(walked(&mut p), [".."], "a link to a dependency folder stays out too");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_ignored_folder_opens_with_its_entries_in_normal_colors() {
+        let dir = tree("walk-inside", &["campaigns/north/n.md", "campaigns/c.md", "campaigns/draft.md"]);
+        std::fs::write(dir.join(".gitignore"), "campaigns/\ndraft.md\n").unwrap();
+        let (wake, _w) = mpsc::channel();
+        let mut p = Picker::new(dir.clone());
+        p.list(wake);
+        assert_eq!(walked(&mut p), ["campaigns"]);
+        assert_eq!(ignored(&p), ["campaigns"]);
+        assert_eq!(p.handle(Key::Enter, 80, 24), Pick::Redraw);
+        assert_eq!(walked(&mut p), ["..", "north", "c.md", "draft.md"]);
+        assert_eq!(ignored(&p), ["draft.md"], "only a rule that names the entry itself dims it");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_dot_ignore_file_still_hides_entries() {
+        let dir = tree("walk-dot-ignore", &["a.md", "b.md", "gone/x.md", "kept/y.md"]);
+        std::fs::write(dir.join(".gitignore"), "gone/\nkept/\n").unwrap();
+        std::fs::write(dir.join(".ignore"), "gone/\nb.md\n").unwrap();
+        let (wake, _w) = mpsc::channel();
+        let mut p = Picker::new(dir.clone());
+        p.list(wake);
+        assert_eq!(walked(&mut p), ["kept", "a.md"]);
+        p.handle(Key::Ctrl('g'), 80, 24);
+        assert_eq!(walked(&mut p), ["kept", "a.md"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ignored_entries_are_dimmed_in_the_list_and_the_folder_preview() {
+        let dir = tree("dimmed", &["sub/own/x.md", "sub/off/y.md", "sub/off.md", "off/z.md"]);
+        std::fs::write(dir.join(".gitignore"), "off/\noff.md\n").unwrap();
+        let (wake, _w) = mpsc::channel();
+        let mut p = Picker::new(dir.clone());
+        p.list(wake);
+        assert_eq!(walked(&mut p), ["off", "sub"]);
+        let (dim, link, sel) = (fg(dark().fg_muted), fg(dark().link), bg(dark().selection_bg));
+        let mut out = String::new();
+        p.draw(&mut out, 130, 24, &dark());
+        assert!(out.contains(&format!("{sel}{dim} {ICON_DIR_OPEN} ")), "dimmed while selected too: {out}");
+        assert!(out.contains(&format!("{link} {ICON_DIR} ")), "{out}");
+        p.handle(Key::Down, 130, 24);
+        out.clear();
+        p.draw(&mut out, 130, 24, &dark());
+        for want in [format!("{dim}{ICON_DIR} {dim}off"), format!("{link}{ICON_DIR} {link}own"), format!("{dim}{ICON_FILE} {dim}off.md")] {
+            assert!(out.contains(&want), "{want:?} not in {out}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

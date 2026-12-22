@@ -28,7 +28,7 @@ For the behaviour, see rows F1 to F11 in [`docs/behavior.md`](../docs/behavior.m
 
 - Expect conflicts in `src/viewer/picker.rs` when the original project changes its file list. Almost all of this change is in that file. `src/viewer/view.rs` has only small changes: `Action::Browse` and the calls to `Picker::draw()`.
 - `keymap-check.py` fails if `docs/behavior.md` names a test that no longer exists. Update both together.
-- In `tests/help.rs`, `scratch()` writes a `.gitignore`, so that the tests' own config folders do not show in the list.
+- In `tests/help.rs`, `scratch()` writes an `.ignore` file, so that the tests' own config folders do not show in the list.
 
 ### Known issue
 

@@ -47,7 +47,7 @@ All code changes are in `src/viewer/picker.rs`.
 
 | # | Step | State |
 |---|---|---|
-| 1 | Code and tests | To do |
-| 2 | Docs | To do |
-| 3 | Release build, then the user tries it in `dnd_builder` | To do |
+| 1 | Code and tests | Done |
+| 2 | Docs | Done |
+| 3 | Release build, then the user tries it in `dnd_builder` | **Next**: built, waiting for the user |
 | 4 | Move lasting notes to `README.md`, delete this plan, merge | To do |
