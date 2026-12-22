@@ -169,7 +169,7 @@ Built: `Viewer::preview_keys()` and `draw_label()` needed no change. `Picker::ar
 | `src/main.rs` | Probably no change. Check line 121 (`mdd FOLDER` root) |
 | `docs/behavior.md` | Rewrite rows F1, F2, F4 and F8. Update F6 for folders. Add a row (F11) for Enter on a folder and `..`, with its tests |
 | `website/content/docs/file-list.mdx` | Describe the folder view. Remove "path, first heading, and age", "newest first" and "fuzzy match on the path and the heading" |
-| `fork_mods/README.md` (new) | A one-line entry for this change, linking to this plan |
+| `fork-mods/README.md` (new) | A one-line entry for this change, linking to this plan |
 
 ## Tests
 
@@ -214,7 +214,7 @@ python3 reference/keymap-check.py
 | 4 | `picker.rs`: drawing (icons, bar, header count, empty states, folder preview) | Done (`1ae5e82`) |
 | 5 | `view.rs`: Ctrl-p opens in the file's folder with the file selected | Done (`5da33b9`) |
 | 6 | Fix `tests/help.rs` and add the pty tests | Done (`1ae5e82`, `5da33b9`) |
-| 7 | `docs/behavior.md`, website docs, `fork_mods/README.md` | Done (`fff0b56`) |
+| 7 | `docs/behavior.md`, website docs, `fork-mods/README.md` | Done (`fff0b56`) |
 | 8 | Try it by hand in Ghostty or kitty with a Nerd Font: light and dark themes, preview right and bottom, an 80-column window. Check the icons look right (code points below) | **Next** |
 | 9 | Replace the Homebrew `mdd` with a link to the local build. See "Local install" below | To do. Needs the user's OK: it changes the system `mdd` |
 

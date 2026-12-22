@@ -7,8 +7,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `origin` is `wernerpyke/mddog` (the fork). `upstream` is `qu8n/mddog` (the original).
 - Work on a feature branch. Do not push to `origin` unless asked. Never push or open a pull request to `upstream` unless asked.
 - To sync: `git fetch upstream`, then merge or rebase `upstream/main`.
-- Once the local install step in `fork_mods/PLAN-file-picker.md` is done, `/opt/homebrew/bin/mdd` is a soft link to `target/release/mdd`, replacing Homebrew's copy. Rebuild with `cargo build --release --locked` to update it.
-- `fork_mods/` tracks this fork's changes: one `PLAN-<topic>.md` per change, written before the code. Read the plan before you work on a change, and keep it up to date when decisions change.
+- Once the local install step in `fork-mods/PLAN-file-picker.md` is done, `/opt/homebrew/bin/mdd` is a soft link to `target/release/mdd`, replacing Homebrew's copy. Rebuild with `cargo build --release --locked` to update it.
+- `fork-mods/` tracks this fork's changes: one `PLAN-<topic>.md` per change, written before the code. Read the plan before you work on a change, and keep it up to date when decisions change.
 
 ## Read first
 
