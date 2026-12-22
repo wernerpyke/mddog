@@ -8,6 +8,7 @@ Write a `PLAN-<topic>.md` in this folder before you start a change. When the cha
 |---|---|---|
 | The file list shows one folder at a time, in the style of yazi | 2026-12-22 | [Folder-by-folder file list](#folder-by-folder-file-list) |
 | The file list shows files and folders that Git ignores, dimmed | 2026-12-22 | [Ignored files and folders](#ignored-files-and-folders) |
+| The help text for `r` says that it also reloads the page | 2026-12-22 | [Help text for `r`](#help-text-for-r) |
 
 ## Folder-by-folder file list
 
@@ -44,6 +45,15 @@ The original hides everything that Git ignores until you press Ctrl-g. In a fold
 ### Known issue
 
 The website's drawing of the file list (`FileListPreview` in `website/app/components/mddog-previews.tsx`) still shows the old look. This fork does not deploy the website.
+
+## Help text for `r`
+
+The original help text for `r` is "Reload the config and theme files". But `r` also reads the Markdown file and its local images again, so this fork's text is "Reload the page, config and theme files". Only the text changed, in `src/viewer/keys.rs` and `website/content/docs/keys.mdx`.
+
+This matters because mddog watches only the Markdown file. When a linked image changes, such as an SVG, the page does not reload by itself:
+
+- **In the terminal viewer:** press `r`.
+- **In the Claude Code pane:** run `pkill -USR1 -x mdd`. This reloads every running `mdd`.
 
 ## Local install
 

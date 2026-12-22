@@ -389,7 +389,7 @@ pub const SECTIONS: &[Section] = &[
             cmd(Cmd::ToggleWrap, &[], "Wrap long code lines"),
             cmd(Cmd::ToggleGutter, &[], "Show or hide source line numbers"),
             cmd(Cmd::ThemePicker, &[], "Theme picker"),
-            cmd(Cmd::Reload, &[], "Reload the config and theme files"),
+            cmd(Cmd::Reload, &[], "Reload the page, config and theme files"),
             cmd(Cmd::Help, &[], "Show or hide this list"),
             row(&["Ctrl-z"], "Pause from anywhere, fg to resume"),
             cmd(Cmd::Quit, &["Ctrl-c"], "Quit"),
