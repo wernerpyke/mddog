@@ -253,7 +253,7 @@ Notes for whoever picks this up next.
 
 ## Local install
 
-Done on 2026-12-22. `/opt/homebrew/bin/mdd` was Homebrew's link to version 1.11.0. Homebrew's `mddog` is now uninstalled, and the path is a soft link to the fork's release build. So `mdd` on the command line, and the mddog Claude Code plugin (which runs `mdd` from `PATH`), use the fork.
+Done on 2026-12-22. `/opt/homebrew/bin/mdd` was Homebrew's link to version 1.11.0. Homebrew's `mddog` is now uninstalled, and `~/.local/bin/mdd` is a soft link to the fork's release build. The link is not in `/opt/homebrew/bin`, because Homebrew manages that folder. So `mdd` on the command line, and the mddog Claude Code plugin (which runs `mdd` from `PATH`), use the fork.
 
 To do this on another Mac:
 
@@ -261,14 +261,14 @@ To do this on another Mac:
 cd /Users/wernerpyke/Github/mddog
 cargo build --release --locked                 # builds target/release/mdd
 brew uninstall mddog                           # removes Homebrew's copy and its /opt/homebrew/bin/mdd link
-ln -s /Users/wernerpyke/Github/mddog/target/release/mdd /opt/homebrew/bin/mdd
+ln -s /Users/wernerpyke/Github/mddog/target/release/mdd ~/.local/bin/mdd
 ```
 
 Check:
 
 ```sh
-ls -l /opt/homebrew/bin/mdd   # -> /Users/wernerpyke/Github/mddog/target/release/mdd
-which mdd                     # /opt/homebrew/bin/mdd
+ls -l ~/.local/bin/mdd        # -> /Users/wernerpyke/Github/mddog/target/release/mdd
+which mdd                     # /Users/wernerpyke/.local/bin/mdd
 mdd --version                 # the fork's version (1.18.0 or later), not 1.11.0
 ```
 
@@ -277,11 +277,11 @@ After each code change, run `cargo build --release --locked` again. The link alw
 Notes:
 
 - `cargo clean` deletes `target/release/mdd`, so the link breaks until the next release build.
-- `brew doctor` may warn about a link it doesn't own. That is expected.
+- `~/.local/bin` must be on `PATH`. It comes after `/opt/homebrew/bin`, so a Homebrew `mdd` would run first if it is installed again.
 - To go back to Homebrew's `mdd`:
 
   ```sh
-  rm /opt/homebrew/bin/mdd
+  rm ~/.local/bin/mdd
   brew install qu8n/tap/mddog
   ```
 
