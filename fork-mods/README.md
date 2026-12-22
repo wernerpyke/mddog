@@ -7,6 +7,7 @@ Write a `PLAN-<topic>.md` in this folder before you start a change. When the cha
 | Change | Merged to `main` | Details |
 |---|---|---|
 | The file list shows one folder at a time, in the style of yazi | 2026-12-22 | [Folder-by-folder file list](#folder-by-folder-file-list) |
+| The file list shows files and folders that Git ignores, dimmed | 2026-12-22 | [Ignored files and folders](#ignored-files-and-folders) |
 
 ## Folder-by-folder file list
 
@@ -23,6 +24,16 @@ For the behaviour, see rows F1 to F11 in [`docs/behavior.md`](../docs/behavior.m
 - Rows have no title or age, so mddog does not read file contents to build the list.
 - Filter matches keep the A to Z order. The best match does not move to the top.
 - The icons need a Nerd Font. There is no fallback: without one, they show as boxes.
+
+### Ignored files and folders
+
+The original hides everything that Git ignores until you press Ctrl-g. In a folder-by-folder list, a missing folder looks like a bug, so this fork always shows ignored entries, dimmed.
+
+- Ctrl-g adds only hidden entries (names that start with a dot).
+- Ignored dependency folders (`node_modules`, `target` and similar) and ignored nested Git repos stay out of the list. To browse one, run `mdd FOLDER`.
+- To hide a folder completely, name it in an `.ignore` file.
+- Inside an ignored folder, entries have normal colours. Otherwise the whole list would be dim.
+- There is no config setting for this.
 
 ### Merging from upstream
 
