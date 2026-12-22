@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## This is a fork
 
 - `origin` is `wernerpyke/mddog` (the fork). `upstream` is `qu8n/mddog` (the original).
-- Work on a feature branch. Do not push to `origin` unless asked. Never push or open a pull request to `upstream` unless asked.
+- Work directly on `main`. Do not create branches for changes. Do not push to `origin` unless asked. Never push or open a pull request to `upstream` unless asked.
 - After each push to `main`, always run `cargo clean --profile dev` to free disk space. Do not run a plain `cargo clean`: it also deletes `target/release/mdd`, which the installed `mdd` links to.
 - To sync: `git fetch upstream`, then merge or rebase `upstream/main`.
 - `~/.local/bin/mdd` is a soft link to `target/release/mdd`. Homebrew's `mddog` is uninstalled (see "Local install" in `fork-mods/README.md`). Rebuild with `cargo build --release --locked` to update it.
