@@ -9,6 +9,7 @@ Write a `PLAN-<topic>.md` in this folder before you start a change. When the cha
 | The file list shows one folder at a time, in the style of yazi | 2026-12-22 | [Folder-by-folder file list](#folder-by-folder-file-list) |
 | The file list shows files and folders that Git ignores, dimmed | 2026-12-22 | [Ignored files and folders](#ignored-files-and-folders) |
 | The help text for `r` says that it also reloads the page | 2026-12-22 | [Help text for `r`](#help-text-for-r) |
+| `mdd file.md#heading` opens the file at a heading | 2026-12-23 | [Open at a heading](#open-at-a-heading) |
 
 ## Folder-by-folder file list
 
@@ -54,6 +55,15 @@ This matters because mddog watches only the Markdown file. When a linked image c
 
 - **In the terminal viewer:** press `r`.
 - **In the Claude Code pane:** run `pkill -USR1 -x mdd`. This reloads every running `mdd`.
+
+## Open at a heading
+
+The original treats `file.md#heading` on the command line as a file name, and fails. This fork opens the file and scrolls to the heading, with the same code that a followed link uses. See row 44a in [`docs/behavior.md`](../docs/behavior.md).
+
+- A file whose full name exists wins, so a file named `a#b.md` still opens.
+- `mdd` splits at the last `#`, and only if the part before it is a file or has a Markdown extension. Other names give the same error as before.
+- If no heading matches, the file opens at the top with a notice.
+- Only the viewer does this. `--headless` and `--render` still need a plain file name, so the plugin protocol did not change.
 
 ## Local install
 

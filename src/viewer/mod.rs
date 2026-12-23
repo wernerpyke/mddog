@@ -5,7 +5,7 @@ mod clipboard;
 pub mod keys;
 mod kitty_order;
 mod labels;
-mod link;
+pub mod link;
 pub mod loading;
 pub mod picker;
 pub mod position;

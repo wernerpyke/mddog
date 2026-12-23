@@ -2697,6 +2697,41 @@ fn a_relative_link_opens_the_file_at_its_heading_and_backspace_returns() {
 }
 
 #[test]
+fn a_file_opens_at_the_heading_its_argument_names() {
+    let dir = scratch("openat");
+    let trace = dir.join("trace.log");
+    std::fs::write(dir.join("a.md"), format!("# Top\n\n{f}## Deep Part\n\n{f}", f = "filler\n\n".repeat(200))).unwrap();
+    let env = [("MDDOG_TRACE", trace.to_str().unwrap()), ("XDG_CONFIG_HOME", dir.to_str().unwrap()), RETINA];
+    let Viewer { mut child, mut tty, out } = open(&format!("{}#deep-part", dir.join("a.md").display()), 80, &env);
+    wait_for(&out, 0, b" a.md ");
+    wait_count(&trace, "page loaded", 1);
+    let landed = top_after(&trace, "page loaded");
+    tty.write_all(b"q").unwrap();
+    let quit = exits_within(&mut child, LIMIT);
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(landed.starts_with("\"Deep"), "a.md opened at {landed}, not at its heading");
+    assert_eq!(quit, Some(true));
+}
+
+#[test]
+fn a_heading_the_file_lacks_opens_the_top_with_a_notice() {
+    let dir = scratch("openatnone");
+    let trace = dir.join("trace.log");
+    std::fs::write(dir.join("a.md"), format!("# Top\n\n{}", "filler\n\n".repeat(200))).unwrap();
+    let env = [("MDDOG_TRACE", trace.to_str().unwrap()), ("XDG_CONFIG_HOME", dir.to_str().unwrap()), RETINA];
+    let Viewer { mut child, mut tty, out } = open(&format!("{}#nope", dir.join("a.md").display()), 100, &env);
+    wait_for(&out, 0, b"No heading #nope in this file");
+    let landed = top_after(&trace, "page loaded");
+    tty.write_all(b"q").unwrap();
+    let quit = exits_within(&mut child, LIMIT);
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(landed.starts_with("\"Top"), "a.md opened at {landed}, not at the top");
+    assert_eq!(quit, Some(true));
+}
+
+#[test]
 fn a_link_to_a_code_file_shows_it_at_its_line_and_e_edits_the_real_file() {
     let dir = scratch("codelink");
     let trace = dir.join("trace.log");

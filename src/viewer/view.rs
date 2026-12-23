@@ -370,7 +370,7 @@ pub struct Viewer {
     future: Vec<Visit>,
     /// Where `render_doc` puts the page instead of the top.
     restore_at: Option<Place>,
-    /// Where `render_doc` scrolls to on a page opened by a link.
+    /// Where `render_doc` scrolls to on a page opened by a link, or by `mdd FILE#heading`.
     land_on: Option<Land>,
     /// The running glide and the position it last drew.
     glide: Option<(app::Glide, u32)>,
@@ -389,8 +389,9 @@ pub struct Viewer {
     scheme_due: Option<Instant>,
 }
 
-pub fn run(file: PathBuf, stdin: bool) -> i32 {
-    start(file, stdin, None)
+/// Shows `file`, at the heading with id `heading`, if any.
+pub fn run(file: PathBuf, stdin: bool, heading: Option<String>) -> i32 {
+    start(file, stdin, heading, None)
 }
 
 /// Whether input typed during the first render asks to quit, in either key encoding.
@@ -400,10 +401,10 @@ fn quits(input: &[u8]) -> bool {
 
 /// Starts with the list of Markdown files under `root` instead of a file.
 pub fn browse(root: PathBuf) -> i32 {
-    start(PathBuf::new(), false, Some(root))
+    start(PathBuf::new(), false, None, Some(root))
 }
 
-fn start(file: PathBuf, stdin: bool, list: Option<PathBuf>) -> i32 {
+fn start(file: PathBuf, stdin: bool, heading: Option<String>, list: Option<PathBuf>) -> i32 {
     let (tx, rx) = mpsc::channel();
     let paused = Arc::new(AtomicBool::new(false));
     // Whether a Ctrl-C came while the screen was ours. Checked at delivery, not when the thread
@@ -653,11 +654,14 @@ fn start(file: PathBuf, stdin: bool, list: Option<PathBuf>) -> i32 {
     };
     trace::mark("markdown rendered");
     p.report();
+    p.land_on = heading.clone().map(Land::Heading);
     p.render_doc(first.0, first.1, false);
     trace::mark("first paint sent");
     crate::sweep::spawn();
     if !p.probe.answered {
         p.notify_with("The terminal did not answer. A blank page means it can't show images", OnClick::Hints, Duration::from_secs(15));
+    } else if let Some(id) = heading.filter(|id| p.land_y(&Land::Heading(id.clone())).is_none()) {
+        p.notify(&format!("No heading #{} in this file", term::printable(&id)));
     } else if std::str::from_utf8(&p.stamp).is_err() {
         p.notify("Some bytes are not UTF-8 and show as �");
     } else if !p.stdin && !picker::listed(&p.file) {

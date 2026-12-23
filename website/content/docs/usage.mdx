@@ -6,6 +6,7 @@ description: Start mdd with a file, a directory, or standard input.
 ```sh
 mdd                          # pick from the Markdown files in the current repo or directory
 mdd README.md                # view a specific file
+mdd README.md#install        # view a file from a heading
 mdd docs                     # pick from the Markdown files in a specific directory
 cat notes.md | mdd           # view standard input
 cat note1.md note2.md | mdd  # view several files as one page
@@ -14,6 +15,8 @@ cat note1.md note2.md | mdd  # view several files as one page
 ## View a Markdown file
 
 Run `mdd FILE` to open a file.
+
+To start at a heading, add `#` and the heading's id, as in a GitHub link: `mdd README.md#getting-started`. If no heading has that id, the file opens at the top and a notice says so. If a file's own name has a `#`, `mdd` opens that file.
 
 If a name has spaces, put quotes around it. If a name starts with `-`, run `mdd ./-name.md` or `mdd -- -name.md`.
 

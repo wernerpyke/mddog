@@ -74,6 +74,18 @@ pub fn follow(url: &str, dir: &Path) -> Follow {
     }
 }
 
+/// Splits the `FILE#heading` of the command line. A file with the whole name wins, since a name can have a `#`.
+/// The part before the last `#` must be a file or look like Markdown, else an error would name half of a mistyped name.
+pub fn split_heading(arg: &str) -> (&str, Option<String>) {
+    if std::fs::symlink_metadata(arg).is_ok() {
+        return (arg, None);
+    }
+    match arg.rsplit_once('#') {
+        Some((file, id)) if Path::new(file).is_file() || super::picker::listed(Path::new(file)) => (file, Some(decode(id)).filter(|id| !id.is_empty())),
+        _ => (arg, None),
+    }
+}
+
 pub const CODE_LIMIT: u64 = 1 << 20;
 
 pub fn read_code(path: &Path) -> Result<Vec<u8>, String> {
@@ -498,6 +510,34 @@ mod tests {
         assert_eq!(follow("doc.pdf#p", &dir), Follow::Refuse("Not a text file: doc.pdf".into()));
         assert_eq!(follow("big.log", &dir), Follow::Refuse("Too big to show: big.log is over 1 MB".into()));
         assert_eq!(follow("file:///bin/sh", &dir), Follow::Refuse("Can't open file:///bin/sh: no such file in this repo".into()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_heading_splits_from_the_file_name_unless_the_whole_name_exists() {
+        let dir = std::env::temp_dir().join(format!("mddog-split-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        for f in ["a.md", "a.md#real", "c#.md", "LICENSE"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let split = |arg: &str| {
+            let full = format!("{}/{arg}", dir.display());
+            let (file, heading) = split_heading(&full);
+            (file.strip_prefix(&format!("{}/", dir.display())).unwrap().to_string(), heading)
+        };
+        let at = |file: &str, heading: &str| (file.to_string(), Some(heading.to_string()));
+        let whole = |file: &str| (file.to_string(), None);
+        assert_eq!(split("a.md"), whole("a.md"));
+        assert_eq!(split("a.md#setup"), at("a.md", "setup"));
+        assert_eq!(split("a.md#caf%C3%A9"), at("a.md", "café"));
+        assert_eq!(split("a.md#"), whole("a.md"));
+        assert_eq!(split("a.md#real"), whole("a.md#real"));
+        assert_eq!(split("c#.md"), whole("c#.md"));
+        assert_eq!(split("c#.md#setup"), at("c#.md", "setup"));
+        assert_eq!(split("LICENSE#terms"), at("LICENSE", "terms"));
+        assert_eq!(split("gone.md#setup"), at("gone.md", "setup"));
+        assert_eq!(split("d#.md"), whole("d#.md"));
+        assert_eq!(split("docs#setup"), whole("docs#setup"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

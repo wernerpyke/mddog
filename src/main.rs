@@ -16,6 +16,7 @@ const HELP: &str = "View Markdown in your terminal the way a browser renders it.
 Usage
   mdd                       list Markdown files from current repo or directory to view
   mdd file.md               view a Markdown file
+  mdd file.md#heading       view a Markdown file from a heading
   mdd dir                   list Markdown files in a directory to view
   command | mdd             view the output of a command as Markdown
 
@@ -126,12 +127,13 @@ fn main() {
             eprintln!("{}", fit("mdd: reading Markdown from the keyboard. Type it, then press Ctrl-D to open it, or Ctrl-C to quit."));
         }
         let path = stdin_copy().unwrap_or_else(|e| fail(&e));
-        let code = view::run(path.clone(), true);
+        let code = view::run(path.clone(), true, None);
         let _ = std::fs::remove_file(path);
         code
     } else {
-        check_file(Path::new(&file)).unwrap_or_else(|e| fail(&e));
-        view::run(PathBuf::from(file), false)
+        let (file, heading) = viewer::link::split_heading(&file);
+        check_file(Path::new(file)).unwrap_or_else(|e| fail(&e));
+        view::run(PathBuf::from(file), false, heading)
     };
     std::process::exit(code);
 }
